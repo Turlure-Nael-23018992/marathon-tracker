@@ -1,8 +1,8 @@
 // Service worker : l'app marche hors ligne.
 // Après un push, la nouvelle version arrive dès la prochaine ouverture avec du réseau.
-const CACHE = "marathon-v4";
+const CACHE = "marathon-v5";
 const SHELL = [
-  "./", "index.html", "style.css", "app.js", "data.js", "art.js", "recaps.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "app.js", "data.js", "art.js", "recaps.js", "cloud.js", "firebase-config.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "fonts/archivo.woff2"
 ];
 

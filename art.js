@@ -175,6 +175,19 @@ const Images = (() => {
         });
       } catch (e) {}
     },
+    ids: () => [...urls.keys()],
+    async putDataUrl(id, dataUrl) {
+      const blob = await (await fetch(dataUrl)).blob();
+      await tx("readwrite", (s) => s.put(blob, id));
+      if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
+      urls.set(id, URL.createObjectURL(blob));
+    },
+    async dataUrl(id) {
+      const d = await db();
+      const blob = await new Promise((res) => { const r = d.transaction("img").objectStore("img").get(id); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+      if (!blob) return null;
+      return new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+    },
     async set(id, file) {
       const blob = await resize(file);
       await tx("readwrite", (s) => s.put(blob, id));
@@ -222,7 +235,7 @@ const Posters = (() => {
   const KEY = "marathon-tracker:tmdb";
   let st = { key: "", enabled: false, map: {} };
   try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch (e) {}
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} if (typeof window.onPostersChange === "function") window.onPostersChange(); };
   const IMG = "https://image.tmdb.org/t/p/";
 
   async function api(path, params = {}) {
@@ -316,7 +329,20 @@ const Posters = (() => {
         .slice(0, 12).forEach(([x, t]) => add(x, t));
       return out.slice(0, 15);
     },
-    thumb: (path) => IMG + "w185" + path
+    thumb: (path) => IMG + "w185" + path,
+    dump: () => ({ key: st.key, enabled: st.enabled, map: st.map }),
+    absorb(remote) {
+      if (!remote) return false;
+      let changed = false;
+      if (!st.key && remote.key) { st.key = remote.key; st.enabled = remote.enabled !== false; changed = true; }
+      for (const [id, m] of Object.entries(remote.map || {})) {
+        const mine = st.map[id];
+        if (!mine || (m.manual && !mine.manual)) { st.map[id] = m; changed = true; }
+      }
+      if (changed) save();
+      return changed;
+    },
+    onChange: null
   };
 })();
 

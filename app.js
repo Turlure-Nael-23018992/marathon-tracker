@@ -20,24 +20,28 @@
     }
   }
   let state = load();
-  const save = () => {
+  const save = (fromCloud) => {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
     catch (e) { toast("Enregistrement impossible : stockage plein"); }
+    if (!fromCloud && typeof scheduleSync === "function") scheduleSync();
   };
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
   const P = () => state.prefs;
   const sagas = () => SAGAS.concat(state.customSagas);
-  const allItems = () => FILMS.concat(state.customFilms);
+  const allItems = () => FILMS.concat(state.customFilms.filter((c) => !c.removed));
   const sagaById = (id) => sagas().find((s) => s.id === id);
   const byId = (id) => allItems().find((f) => f.id === id);
   const entry = (id) => state.entries[id] || {};
   const isSerie = (f) => f.kind === "serie" && f.eps > 0;
 
+  // Chaque entrée garde l'heure de sa dernière modif (t) pour fusionner entre appareils.
+  // Une entrée vidée reste sous forme { t } pour que l'effacement se propage aussi.
   function setEntry(id, patch) {
     const n = { ...entry(id), ...patch };
     Object.keys(n).forEach((k) => (n[k] === undefined || n[k] === "" || n[k] === 0 || n[k] === false) && delete n[k]);
-    if (Object.keys(n).length) state.entries[id] = n; else delete state.entries[id];
+    n.t = Date.now();
+    state.entries[id] = n;
     save();
   }
 
@@ -172,7 +176,10 @@
     const total = list.reduce((a, f) => a + (f.runtime || 0), 0);
     const done = list.reduce((a, f) => a + watched(f), 0);
     const next = nextOf(list);
-    let html = `
+    const hasData = Object.values(state.entries).some((e) => e.seen || e.rating || e.comment || e.ep);
+    let html = (cloud.available && !cloud.user && hasData && !P().hideCloudTip ? `
+      <div class="cloud-tip glass"><button class="cloud-tip-main" data-act="account"><b>Sauvegarde tes notes</b><span>Crée un compte pour les retrouver sur tous tes appareils.</span></button>
+      <button class="x" data-act="hideTip" aria-label="Masquer">✕</button></div>` : "") + `
       <div class="progress-line"><span><strong>${seenN} sur ${list.length}</strong> vus</span>
       <span>${next ? `encore <strong>${hm(total - done)}</strong>` : ""}</span></div>
       <div class="track"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div>`;
@@ -297,7 +304,7 @@
     const avg = ratings.length ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1).replace(".", ",") : "–";
     const eps = list.filter(isSerie).reduce((a, f) => a + (entry(f.id).seen ? f.eps : entry(f.id).ep || 0), 0);
 
-    let html = `
+    let html = accountCardHTML() + `
       <div class="big-stat"><div class="marquee">${hm(done)}</div>
       <p>devant l'écran, sur ${hm(total)} au total (${total ? Math.round((done / total) * 100) : 0} %)</p></div>
       <div class="stat-row">
@@ -529,6 +536,8 @@
     else if (act === "import") $("importFile").click();
     else if (act === "reset") resetData();
     else if (act === "tmdb") tmdbSheet();
+    else if (act === "account") accountSheet();
+    else if (act === "hideTip") { P().hideCloudTip = true; save(true); render(); }
   });
 
   sheet.addEventListener("click", (ev) => {
@@ -553,8 +562,8 @@
     } else if (act === "delete") {
       const f = byId(id);
       if (!confirm(`Supprimer « ${f.title} » ?`)) return;
-      state.customFilms = state.customFilms.filter((c) => c.id !== id);
-      delete state.entries[id];
+      state.customFilms = state.customFilms.map((c) => (c.id === id ? { ...c, removed: true, t: Date.now() } : c));
+      state.entries[id] = { t: Date.now() };
       save(); sheetCtx.onClose = null; closeSheet();
     } else if (act === "pickSaga") { P().saga = el.dataset.v; save(); closeSheet(); window.scrollTo(0, 0); }
     else if (act === "pref") {
@@ -574,8 +583,13 @@
       Posters.choose(sheetCtx.id, c); buzz(); toast("Affiche choisie"); filmSheet(sheetCtx.id);
     } else if (act === "backFilm") filmSheet(sheetCtx.id);
     else if (act === "tmdbSave") tmdbSave(false);
+    else if (act === "authMode") { sheetCtx.mode = el.dataset.v; accountSheet(sheetCtx.mode); }
+    else if (act === "authGo") authGo();
+    else if (act === "authReset") authReset();
+    else if (act === "authGoogle") authGoogle();
+    else if (act === "signOut") { Cloud.signOut().then(() => { toast("Déconnecté. Tes notes restent sur ce téléphone."); closeSheet(); }); }
     else if (act === "tmdbReload") tmdbSave(true);
-    else if (act === "rmImg") { Images.remove(id).then(() => { toast("Photo retirée"); filmSheet(id); }); }
+    else if (act === "rmImg") { Images.remove(id).then(() => { toast("Photo retirée"); filmSheet(id); syncImage(id, true); }); }
     else if (act === "sagaSave") saveSaga();
   });
 
@@ -654,6 +668,179 @@
     view.addEventListener("pointercancel", end);
   })();
 
+  // ---------- Comptes et synchronisation ----------
+  const cloud = { available: false, user: null, status: "", lastSync: 0, unsub: null, timer: null, pushing: false };
+
+  function mergeRemote(remote) {
+    // renvoie { changed: le local a bougé, localNewer: le local a des choses que le cloud n'a pas }
+    let changed = false, localNewer = false;
+    const re = remote.entries || {};
+    const ids = new Set([...Object.keys(re), ...Object.keys(state.entries)]);
+    ids.forEach((id) => {
+      const L = state.entries[id], R = re[id];
+      const lt = L ? L.t || 0 : -1, rt = R ? R.t || 0 : -1;
+      if (rt > lt) { state.entries[id] = R; changed = true; }
+      else if (lt > rt) localNewer = true;
+    });
+    const mergeList = (key) => {
+      const map = new Map(state[key].map((x) => [x.id, x]));
+      (remote[key] || []).forEach((r) => {
+        const l = map.get(r.id);
+        if (!l || (r.t || 0) > (l.t || 0)) { map.set(r.id, r); changed = true; }
+        else if ((l.t || 0) > (r.t || 0)) localNewer = true;
+      });
+      state[key].forEach((l) => { if (!(remote[key] || []).some((r) => r.id === l.id)) localNewer = true; });
+      state[key] = [...map.values()];
+    };
+    mergeList("customFilms");
+    mergeList("customSagas");
+    if (remote.tmdb && Posters.absorb(remote.tmdb)) changed = true;
+    const pd = Posters.dump();
+    if (pd.key && (!remote.tmdb || !remote.tmdb.key || Object.keys(pd.map).length > Object.keys(remote.tmdb.map || {}).length)) localNewer = true;
+    return { changed, localNewer };
+  }
+
+  function payload() {
+    return { v: 2, entries: state.entries, customFilms: state.customFilms, customSagas: state.customSagas, tmdb: Posters.dump(), updatedAt: Date.now() };
+  }
+
+  function scheduleSync() {
+    if (!cloud.user) return;
+    clearTimeout(cloud.timer);
+    cloud.timer = setTimeout(pushNow, 1200);
+  }
+  async function pushNow() {
+    if (!cloud.user) return;
+    try { await Cloud.save(cloud.user.uid, payload()); }
+    catch (e) { cloud.status = "Synchro en attente"; }
+  }
+  window.onPostersChange = () => scheduleSync();
+
+  async function syncImage(id, removed) {
+    if (!cloud.user) return;
+    try {
+      if (removed) await Cloud.deleteImage(cloud.user.uid, id);
+      else { const d = await Images.dataUrl(id); if (d) await Cloud.putImage(cloud.user.uid, id, d); }
+    } catch (e) {}
+  }
+  async function syncAllImages() {
+    try {
+      const remote = await Cloud.listImages(cloud.user.uid);
+      for (const [id, v] of Object.entries(remote)) if (!Images.has(id) && v.data) await Images.putDataUrl(id, v.data);
+      for (const id of Images.ids()) if (!remote[id]) await syncImage(id);
+      render();
+    } catch (e) {}
+  }
+
+  function onUser(u) {
+    if (cloud.unsub) { cloud.unsub(); cloud.unsub = null; }
+    cloud.user = u;
+    if (!u) { cloud.status = ""; render(); return; }
+    cloud.status = "Synchronisation…";
+    let first = true;
+    cloud.unsub = Cloud.subscribe(u.uid, (data, meta) => {
+      if (data) {
+        const { changed, localNewer } = mergeRemote(data);
+        if (changed) { save(true); render(); }
+        if (localNewer || first) scheduleSync();
+      } else {
+        pushNow(); // premier compte : on envoie tout ce qui est sur ce téléphone
+      }
+      if (!meta.fromCache && !meta.hasPendingWrites) { cloud.status = "Synchronisé"; cloud.lastSync = Date.now(); }
+      else if (meta.fromCache) cloud.status = "Hors ligne, synchro dès le retour du réseau";
+      if (first) { first = false; syncAllImages(); }
+      refreshAccountUI();
+    }, () => { cloud.status = "Synchro impossible pour l'instant"; refreshAccountUI(); });
+    render();
+  }
+
+  function refreshAccountUI() {
+    const s = $("cloudStatus");
+    if (s) s.textContent = cloud.status;
+    if (P().tab === "bilan" && sheet.hidden) render();
+  }
+
+  function accountCardHTML() {
+    if (!cloud.available) return "";
+    if (cloud.user) return `<button class="account glass" data-act="account">
+        <span class="avatar">${esc((cloud.user.email || "?")[0].toUpperCase())}</span>
+        <span><b>${esc(cloud.user.email || "Compte Google")}</b><br><small>${esc(cloud.status || "Connecté")}</small></span></button>`;
+    return `<button class="account glass" data-act="account"><span class="avatar">☁︎</span>
+        <span><b>Se connecter</b><br><small>Sauvegarde tes notes et retrouve-les partout</small></span></button>`;
+  }
+
+  const authErr = (e) => ({
+    "auth/invalid-credential": "E-mail ou mot de passe incorrect.",
+    "auth/wrong-password": "E-mail ou mot de passe incorrect.",
+    "auth/user-not-found": "Aucun compte avec cet e-mail. Crée-le avec « Créer un compte ».",
+    "auth/email-already-in-use": "Un compte existe déjà avec cet e-mail. Connecte-toi.",
+    "auth/weak-password": "Mot de passe trop court : 6 caractères minimum.",
+    "auth/invalid-email": "Cet e-mail n'est pas valide.",
+    "auth/missing-password": "Entre ton mot de passe.",
+    "auth/network-request-failed": "Pas de connexion internet.",
+    "auth/too-many-requests": "Trop d'essais. Réessaie dans quelques minutes.",
+    "auth/popup-blocked": "La fenêtre Google a été bloquée. Utilise plutôt ton e-mail.",
+    "auth/popup-closed-by-user": "Connexion Google annulée.",
+    "auth/operation-not-supported-in-this-environment": "Google ne marche pas dans l'app installée. Utilise ton e-mail.",
+    "auth/unauthorized-domain": "Ce site n'est pas autorisé dans Firebase (Authentication › Paramètres › Domaines autorisés)."
+  }[e && e.code] || "Impossible de se connecter. Réessaie.");
+
+  function accountSheet(mode) {
+    if (!cloud.available) {
+      openSheet(`<h2>Compte</h2><p class="sheet-text">Les comptes ne sont pas encore activés sur cette version de l'app.</p>
+        <div class="sheet-actions"><button class="btn btn-light" data-act="close">OK</button></div>`);
+      return;
+    }
+    if (cloud.user) {
+      openSheet(`<h2>Ton compte</h2>
+        <div class="group"><div class="toggle-row"><span>${esc(cloud.user.email || "Compte Google")}<small id="cloudStatus">${esc(cloud.status)}</small></span></div></div>
+        <p class="sheet-text">Tes vus, épisodes, notes, commentaires, photos et affiches sont sauvegardés et synchronisés sur tous les appareils où tu te connectes.</p>
+        <div class="sheet-actions"><button class="btn btn-glass glass" data-act="signOut">Se déconnecter</button><button class="btn btn-light" data-act="close">OK</button></div>`);
+      return;
+    }
+    mode = mode || (sheetCtx && sheetCtx.mode) || "in";
+    openSheet(`<h2>${mode === "up" ? "Créer un compte" : "Se connecter"}</h2>
+      <p class="sheet-text">Tes notes seront sauvegardées en ligne et fusionnées avec celles déjà sur ce téléphone.</p>
+      <div class="seg"><button data-act="authMode" data-v="in" class="${mode === "in" ? "on" : ""}">Connexion</button><button data-act="authMode" data-v="up" class="${mode === "up" ? "on" : ""}">Nouveau compte</button></div>
+      <label class="field"><span>E-mail</span><input id="auEmail" type="email" autocomplete="email" inputmode="email" autocapitalize="off"></label>
+      <label class="field"><span>Mot de passe</span><input id="auPw" type="password" autocomplete="${mode === "up" ? "new-password" : "current-password"}" placeholder="${mode === "up" ? "6 caractères minimum" : ""}"></label>
+      <p class="note" id="auMsg"></p>
+      <div class="sheet-actions"><button class="btn btn-light" data-act="authGo">${mode === "up" ? "Créer mon compte" : "Se connecter"}</button></div>
+      ${mode === "in" ? `<div class="sheet-actions"><button class="btn btn-glass glass" data-act="authReset">Mot de passe oublié</button></div>` : ""}
+      <div class="sheet-actions"><button class="btn btn-glass glass" data-act="authGoogle">Continuer avec Google</button></div>`, { mode });
+  }
+  async function authGo() {
+    const email = $("auEmail").value.trim(), pw = $("auPw").value, msg = $("auMsg");
+    msg.textContent = "Un instant…";
+    try {
+      if (sheetCtx.mode === "up") await Cloud.signUp(email, pw); else await Cloud.signIn(email, pw);
+      closeSheet(); toast(sheetCtx && sheetCtx.mode === "up" ? "Compte créé, tes notes sont sauvegardées" : "Connecté, synchronisation en cours");
+    } catch (e) { msg.textContent = authErr(e); }
+  }
+  async function authReset() {
+    const email = $("auEmail").value.trim(), msg = $("auMsg");
+    if (!email) { msg.textContent = "Entre ton e-mail, puis appuie à nouveau sur « Mot de passe oublié »."; return; }
+    try { await Cloud.reset(email); msg.textContent = "E-mail envoyé. Suis le lien pour choisir un nouveau mot de passe."; }
+    catch (e) { msg.textContent = authErr(e); }
+  }
+  async function authGoogle() {
+    const msg = $("auMsg");
+    try { await Cloud.google(); closeSheet(); toast("Connecté, synchronisation en cours"); }
+    catch (e) { if (msg) msg.textContent = authErr(e); }
+  }
+
+  function startCloud() {
+    if (!window.FIREBASE_CONFIG || !window.FIREBASE_CONFIG.apiKey) return;
+    const s = document.createElement("script");
+    s.src = "cloud.js";
+    s.onload = () => {
+      try {
+        if (window.Cloud && Cloud.init(window.FIREBASE_CONFIG)) { cloud.available = true; Cloud.onUser(onUser); render(); }
+      } catch (e) {}
+    };
+    document.head.appendChild(s);
+  }
+
   // ---------- Affiches TMDB ----------
   function tmdbSheet(msg = "") {
     openSheet(`<h2>Affiches officielles</h2>
@@ -721,7 +908,7 @@
     const release = (before.length ? Math.max(...before.map((f) => f.release || 0)) : 0) + 0.5;
     let id = `custom-${slug(title)}${season ? "-s" + season : ""}`;
     while (byId(id)) id += "-2";
-    state.customFilms.push({ id, saga, kind, title, year, runtime, season, eps, chrono, release, custom: true });
+    state.customFilms.push({ id, saga, kind, title, year, runtime, season, eps, chrono, release, custom: true, t: Date.now() });
     save(); closeSheet(); toast("Titre ajouté");
   }
   function saveSaga() {
@@ -729,7 +916,7 @@
     if (!name) { toast("Donne un nom"); $("asName").focus(); return; }
     let id = `saga-${slug(name)}`;
     while (sagaById(id)) id += "-2";
-    state.customSagas.push({ id, name, short: $("asShort").value.trim() || name });
+    state.customSagas.push({ id, name, short: $("asShort").value.trim() || name, t: Date.now() });
     P().saga = id; save(); closeSheet();
     toast("Saga créée, ajoute ses titres dans Bilan");
   }
@@ -771,7 +958,8 @@
   function resetData() {
     const list = visible();
     if (!confirm(`Effacer vus, épisodes, notes et commentaires des ${list.length} titres affichés ?`)) return;
-    list.forEach((f) => delete state.entries[f.id]);
+    const now = Date.now();
+    list.forEach((f) => { state.entries[f.id] = { t: now }; });
     save(); render(); toast("Progression effacée");
   }
 
@@ -780,12 +968,13 @@
     ev.target.value = "";
     const id = sheetCtx && sheetCtx.id;
     if (!file || !id) return;
-    try { flushComment(); await Images.set(id, file); toast("Photo ajoutée"); filmSheet(id); }
+    try { flushComment(); await Images.set(id, file); toast("Photo ajoutée"); filmSheet(id); syncImage(id); }
     catch (e) { toast("Impossible de lire cette image"); }
   });
 
   render();
   Images.loadAll().then(render);
+  startCloud();
 
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));

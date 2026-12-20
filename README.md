@@ -15,6 +15,14 @@ Dans **Bilan › Affiches officielles**, colle une clé API TMDB gratuite (themo
 
 *Cette app utilise l'API TMDB sans être approuvée ni certifiée par TMDB.*
 
+## Comptes et synchronisation
+Les comptes passent par Firebase (gratuit) : Authentication (e-mail/mot de passe, Google) et Firestore.
+- `firebase-config.js` : la configuration web du projet Firebase (valeurs publiques).
+- `firestore.rules` : chaque utilisateur ne lit et n'écrit que `users/{uid}`.
+- `cloud.js` : Firebase compilé depuis `cloud-src.js` (`npx esbuild cloud-src.js --bundle --minify --format=iife --outfile=cloud.js`).
+
+La fusion entre appareils se fait titre par titre : la modification la plus récente gagne.
+
 ## Vues
 | Onglet | Rôle |
 |---|---|
