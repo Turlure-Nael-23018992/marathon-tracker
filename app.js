@@ -100,7 +100,9 @@
   // ---------- Barre du haut + ambiance ----------
   const TABS = ["seance", "liste", "mur", "bilan"];
   const tick = `<svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-  const img = (f, cls = "art") => `<img class="${cls}" src="${artFor(f)}" alt="" loading="lazy" decoding="async">`;
+  const img = (f, cls = "art", size = "w342") => `<img class="${cls}" src="${artFor(f, size)}" alt="" loading="lazy" decoding="async" onerror="this.onerror=null;this.src=Art.url(byIdGlobal('${f.id}'))">`;
+  window.byIdGlobal = (id) => byId(id);
+  const recapOf = (f) => (typeof RECAPS !== "undefined" && RECAPS[f.id]) || f.recap || "";
 
   function renderBar() {
     const s = P().saga === ALL ? { short: "Tout" } : sagaById(P().saga) || SAGAS[0];
@@ -112,7 +114,7 @@
     const list = visible();
     const focus = nextOf(list) || list[list.length - 1];
     const amb = $("ambientImg");
-    const src = focus ? artFor(focus) : "";
+    const src = focus ? artFor(focus, "w342") : "";
     if (amb.dataset.src !== src) { amb.dataset.src = src; if (src) amb.src = src; amb.hidden = !src; }
   }
 
@@ -133,7 +135,7 @@
     const meta = [f.year, f.phase ? `Phase ${f.phase}` : null, f.runtime ? `${hm(f.runtime)}` : null].filter(Boolean).join(", ");
     return `
       <article class="hero">
-        ${img(f)}
+        ${img(f, "art", "w780")}
         <div class="hero-top">
           <span class="pill glass">N° ${n}</span>
           <span class="pill glass">${esc(kindLabel(f))}</span>
@@ -179,6 +181,8 @@
       html += `<div class="empty">Aucun titre à afficher. Change de saga ou de contenu avec les boutons du haut.</div>`;
     } else if (next) {
       html += heroHTML(next, num[next.id]);
+      const rc = recapOf(next);
+      if (rc) html += `<section class="recap glass"><h4>À savoir avant de lancer</h4><p>${esc(rc)}</p></section>`;
       const after = list.slice(list.indexOf(next) + 1).filter((f) => !entry(f.id).seen).slice(0, 10);
       if (after.length) html += `<div class="section-title"><h3>Ensuite</h3><span>${list.length - seenN - 1} restants</span></div><div class="carousel">${after.map((f) => cardHTML(f, num[f.id])).join("")}</div>`;
     } else {
@@ -326,13 +330,14 @@
 
     html += `<div class="section-title"><h3>Données</h3></div>
       <div class="settings glass">
+        <button data-act="tmdb">Affiches officielles ${Posters.enabled ? `<span class="badge">activées</span>` : ""}</button>
         <button data-act="add">Ajouter un film ou une série</button>
         <button data-act="newSaga">Créer une saga</button>
         <button data-act="export">Exporter une sauvegarde</button>
         <button data-act="import">Importer une sauvegarde</button>
         <button class="danger" data-act="reset">Effacer la progression affichée</button>
       </div>
-      <p class="note">Les illustrations sont générées pour chaque titre. Tu peux mettre ta propre image depuis la fiche d'un titre. Durées approximatives. Tout reste sur ce téléphone.</p>`;
+      <p class="note">${Posters.enabled ? "Affiches fournies par TMDB. Cette app utilise l'API TMDB sans être approuvée ni certifiée par TMDB. " : "Sans affiches officielles, chaque titre a une illustration générée. "}Tu peux aussi mettre ta propre photo depuis la fiche d'un titre. Durées approximatives. Tout reste sur ce téléphone.</p>`;
     view.innerHTML = html;
   }
 
@@ -399,10 +404,14 @@
     const meta = [kindLabel(f), f.year, f.phase ? `phase ${f.phase}` : null, f.runtime ? `≈ ${hm(f.runtime)}` : null].filter(Boolean).join(", ");
     const custom = state.customFilms.some((c) => c.id === id);
     openSheet(`
-      <div class="film-hero">${img(f, "")}
-        <button class="pill glass img-btn" data-act="pickImg">${Images.has(id) ? "Changer la photo" : "Mettre ma photo"}</button>
+      <div class="film-hero">${img(f, "", "w780")}
+        <div class="img-btns">
+          ${Posters.enabled ? `<button class="pill glass" data-act="pickPoster">Changer d'affiche</button>` : ""}
+          <button class="pill glass" data-act="pickImg">${Images.has(id) ? "Changer la photo" : "Ma photo"}</button>
+        </div>
         <div class="txt"><div class="marquee">${esc(f.title)}</div><p>${esc(meta)}${f.alt ? ". Univers alternatif." : ""}</p></div>
       </div>
+      ${recapOf(f) ? `<div class="recap-in"><h4>À savoir</h4><p>${esc(recapOf(f))}</p></div>` : ""}
       ${isSerie(f) ? `<div class="field"><span>Épisodes vus</span>
         <div class="stepper"><button data-act="epm" aria-label="Un épisode de moins">−</button>
         <output class="marquee" id="epOut">${e.seen ? f.eps : e.ep || 0}<small> / ${f.eps}</small></output>
@@ -519,6 +528,7 @@
     else if (act === "export") exportData();
     else if (act === "import") $("importFile").click();
     else if (act === "reset") resetData();
+    else if (act === "tmdb") tmdbSheet();
   });
 
   sheet.addEventListener("click", (ev) => {
@@ -558,6 +568,13 @@
       $("afSerie").hidden = el.dataset.v !== "serie";
     } else if (act === "addSave") saveCustom();
     else if (act === "pickImg") $("imageFile").click();
+    else if (act === "pickPoster") posterPicker(id);
+    else if (act === "choosePoster") {
+      const c = sheetCtx.cands[Number(el.dataset.i)];
+      Posters.choose(sheetCtx.id, c); buzz(); toast("Affiche choisie"); filmSheet(sheetCtx.id);
+    } else if (act === "backFilm") filmSheet(sheetCtx.id);
+    else if (act === "tmdbSave") tmdbSave(false);
+    else if (act === "tmdbReload") tmdbSave(true);
     else if (act === "rmImg") { Images.remove(id).then(() => { toast("Photo retirée"); filmSheet(id); }); }
     else if (act === "sagaSave") saveSaga();
   });
@@ -571,6 +588,7 @@
       if (isSerie(f)) $("epOut").innerHTML = `${entry(id).ep || 0}<small> / ${f.eps}</small>`;
     } else if (ev.target.id === "fsDate") setEntry(id, { date: ev.target.value || undefined });
     else if (ev.target.id === "optAlt") { P().showAlt = ev.target.checked; save(); }
+    else if (ev.target.id === "tmdbOn") { Posters.setEnabled(ev.target.checked); }
   });
   sheet.addEventListener("input", (ev) => {
     if (ev.target.id !== "fsComment") return;
@@ -635,6 +653,54 @@
     view.addEventListener("pointerup", end);
     view.addEventListener("pointercancel", end);
   })();
+
+  // ---------- Affiches TMDB ----------
+  function tmdbSheet(msg = "") {
+    openSheet(`<h2>Affiches officielles</h2>
+      <p class="sheet-text">L'app peut charger les vraies affiches depuis TMDB, la base de films utilisée par Letterboxd. Il te faut une clé API gratuite, pour un usage personnel :</p>
+      <ol class="steps">
+        <li>Crée un compte sur <b>themoviedb.org</b>.</li>
+        <li>Va dans <b>Paramètres › API</b> et demande une clé <b>Developer</b>.</li>
+        <li>Copie la <b>clé API</b> ou le <b>jeton d'accès en lecture</b>, puis colle-le ici.</li>
+      </ol>
+      <label class="field"><span>Clé ou jeton TMDB</span><input id="tmdbKey" value="${esc(Posters.key)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Colle ta clé ici"></label>
+      ${Posters.key ? `<div class="group"><label class="toggle-row">Afficher les affiches<input type="checkbox" class="switch" id="tmdbOn" ${Posters.enabled ? "checked" : ""}></label></div>` : ""}
+      <p class="note" id="tmdbMsg">${esc(msg || (Posters.count() ? `${Posters.count()} affiches enregistrées.` : ""))}</p>
+      <div class="sheet-actions">
+        ${Posters.count() ? `<button class="btn btn-glass glass" data-act="tmdbReload">Tout recharger</button>` : ""}
+        <button class="btn btn-light" data-act="tmdbSave">${Posters.count() ? "Compléter" : "Charger les affiches"}</button>
+      </div>
+      <p class="note">Cette app utilise l'API TMDB sans être approuvée ni certifiée par TMDB. Les affiches sont gardées sur ton téléphone pour le hors ligne.</p>`);
+  }
+  async function tmdbSave(force) {
+    const k = $("tmdbKey").value.trim();
+    if (!k) { toast("Colle d'abord ta clé TMDB"); return; }
+    Posters.setKey(k);
+    const msg = $("tmdbMsg");
+    msg.textContent = "Vérification de la clé…";
+    try { await Posters.test(); }
+    catch (e) { msg.textContent = e.message === "cle" ? "Clé refusée par TMDB. Vérifie que tu as copié la clé en entier." : "Impossible de joindre TMDB. Vérifie ta connexion."; return; }
+    Posters.setEnabled(true);
+    const items = allItems();
+    try {
+      const r = await Posters.loadAll(items, (d, t) => { msg.textContent = `Chargement des affiches : ${d} sur ${t}`; }, force);
+      tmdbSheet(`${Posters.count()} affiches chargées${r.missing ? `, ${r.missing} introuvables (illustration gardée)` : ""}. Si une affiche ne va pas, change-la depuis la fiche du titre.`);
+      renderBar();
+    } catch (e) { msg.textContent = "Clé refusée par TMDB."; }
+  }
+  async function posterPicker(id) {
+    const f = byId(id);
+    openSheet(`<h2>Choisir l'affiche</h2><p class="sheet-text">${esc(f.title)}</p><div class="picker" id="pickerGrid"><p class="note">Recherche sur TMDB…</p></div>
+      <div class="sheet-actions"><button class="btn btn-glass glass" data-act="backFilm">Retour</button></div>`, { id, cands: [] });
+    try {
+      const cands = await Posters.candidates(f);
+      if (!sheetCtx || sheetCtx.id !== id) return;
+      sheetCtx.cands = cands;
+      $("pickerGrid").innerHTML = cands.length ? cands.map((c, i) => `
+        <button class="pick" data-act="choosePoster" data-i="${i}"><img src="${Posters.thumb(c.path)}" alt="" loading="lazy"><span>${esc(c.label)}</span></button>`).join("")
+        : `<p class="note">Aucun résultat sur TMDB pour ce titre.</p>`;
+    } catch (e) { $("pickerGrid").innerHTML = `<p class="note">TMDB ne répond pas. Réessaie plus tard.</p>`; }
+  }
 
   // ---------- Ajouts ----------
   function saveCustom() {

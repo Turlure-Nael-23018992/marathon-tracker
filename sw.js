@@ -1,8 +1,8 @@
 // Service worker : l'app marche hors ligne.
 // Après un push, la nouvelle version arrive dès la prochaine ouverture avec du réseau.
-const CACHE = "marathon-v3";
+const CACHE = "marathon-v4";
 const SHELL = [
-  "./", "index.html", "style.css", "app.js", "data.js", "art.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "app.js", "data.js", "art.js", "recaps.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "fonts/archivo.woff2"
 ];
 
@@ -13,14 +13,27 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== "marathon-posters").map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (e) => {
   const req = e.request;
-  if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  // Affiches TMDB : gardées en cache pour le hors ligne
+  if (url.hostname === "image.tmdb.org") {
+    e.respondWith(caches.open("marathon-posters").then(async (c) => {
+      const hit = await c.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      c.put(req, res.clone());
+      return res;
+    }));
+    return;
+  }
+  if (url.origin !== location.origin) return;
   // Réseau d'abord (mises à jour immédiates), cache si hors ligne.
   e.respondWith(
     fetch(req)

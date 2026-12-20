@@ -216,4 +216,108 @@ const Images = (() => {
   };
 })();
 
-const artFor = (f) => Images.get(f.id) || Art.url(f);
+// Affiches officielles via l'API TMDB, avec la clé personnelle de l'utilisateur.
+// Rien n'est inclus dans le code : l'app cherche chaque titre sur TMDB et garde le résultat en local.
+const Posters = (() => {
+  const KEY = "marathon-tracker:tmdb";
+  let st = { key: "", enabled: false, map: {} };
+  try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch (e) {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
+  const IMG = "https://image.tmdb.org/t/p/";
+
+  async function api(path, params = {}) {
+    const url = new URL("https://api.themoviedb.org/3" + path);
+    const headers = { accept: "application/json" };
+    const k = st.key.trim();
+    if (k.length > 60) headers.Authorization = "Bearer " + k; else url.searchParams.set("api_key", k);
+    Object.entries(params).forEach(([a, b]) => b !== undefined && b !== "" && url.searchParams.set(a, b));
+    const r = await fetch(url, { headers });
+    if (r.status === 401) throw new Error("cle");
+    if (!r.ok) throw new Error("http " + r.status);
+    return r.json();
+  }
+  const clean = (t) => t.replace(/\s*:\s*/g, " ").replace(/…/g, "...").replace(/\*/g, "").trim();
+  const yearOf = (d) => Number(String(d || "").slice(0, 4)) || 0;
+
+  async function searchMovie(q, year) {
+    const r = await api("/search/movie", { query: q, year, language: "fr-FR" });
+    return (r.results || []).filter((x) => x.poster_path);
+  }
+  async function searchTv(q, year) {
+    const r = await api("/search/tv", { query: q, first_air_date_year: year, language: "fr-FR" });
+    return (r.results || []).filter((x) => x.poster_path);
+  }
+  function firstSeasonYear(f) {
+    if (f.kind !== "serie") return f.year;
+    const s1 = (typeof FILMS !== "undefined" ? FILMS : []).find((x) => x.saga === f.saga && x.title === f.title && (x.season || 1) === 1);
+    return s1 ? s1.year : f.year;
+  }
+
+  async function find(f) {
+    const q = clean(f.title);
+    if (f.kind === "serie") {
+      let res = await searchTv(q, firstSeasonYear(f));
+      if (!res.length) res = await searchTv(q);
+      const show = res[0];
+      if (!show) return null;
+      let path = show.poster_path;
+      try {
+        const season = await api(`/tv/${show.id}/season/${f.season || 1}`, { language: "fr-FR" });
+        if (season.poster_path) path = season.poster_path;
+      } catch (e) {}
+      return { type: "tv", tmdb: show.id, path };
+    }
+    let res = await searchMovie(q, f.year);
+    if (!res.length) res = await searchMovie(q);
+    if (res.length) return { type: "movie", tmdb: res[0].id, path: res[0].poster_path };
+    const tv = await searchTv(q, f.year);
+    return tv.length ? { type: "tv", tmdb: tv[0].id, path: tv[0].poster_path } : null;
+  }
+
+  return {
+    get key() { return st.key; },
+    get enabled() { return st.enabled && !!st.key; },
+    count: () => Object.keys(st.map).length,
+    setEnabled(v) { st.enabled = v; save(); },
+    setKey(k) { st.key = k.trim(); save(); },
+    async test() { await api("/configuration"); },
+    url(f, size = "w342") { const m = st.map[f.id]; return this.enabled && m && m.path ? IMG + size + m.path : null; },
+    choose(id, cand) { st.map[id] = { type: cand.type, tmdb: cand.tmdb, path: cand.path, manual: true }; save(); },
+    forget(id) { delete st.map[id]; save(); },
+    async loadAll(items, onProgress, force = false) {
+      const todo = items.filter((f) => force ? !(st.map[f.id] && st.map[f.id].manual) : !st.map[f.id]);
+      let done = 0, missing = 0;
+      const worker = async () => {
+        while (todo.length) {
+          const f = todo.shift();
+          try { const m = await find(f); if (m) st.map[f.id] = m; else missing++; }
+          catch (e) { if (e.message === "cle") throw e; missing++; }
+          done++; onProgress && onProgress(done, done + todo.length);
+          if (done % 8 === 0) save();
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      save();
+      return { missing };
+    },
+    async candidates(f) {
+      const q = clean(f.title);
+      const [mv, tv] = await Promise.all([searchMovie(q).catch(() => []), searchTv(q).catch(() => [])]);
+      const out = [];
+      if (f.kind === "serie" && tv[0]) {
+        try {
+          const show = await api(`/tv/${tv[0].id}`, { language: "fr-FR" });
+          (show.seasons || []).filter((s) => s.poster_path && s.season_number > 0).forEach((s) =>
+            out.push({ type: "tv", tmdb: show.id, path: s.poster_path, label: `${show.name}, saison ${s.season_number}` }));
+        } catch (e) {}
+      }
+      const add = (x, type) => out.push({ type, tmdb: x.id, path: x.poster_path, label: `${x.title || x.name} (${yearOf(x.release_date || x.first_air_date) || "?"})` });
+      (f.kind === "serie" ? [...tv.map((x) => [x, "tv"]), ...mv.map((x) => [x, "movie"])] : [...mv.map((x) => [x, "movie"]), ...tv.map((x) => [x, "tv"])])
+        .slice(0, 12).forEach(([x, t]) => add(x, t));
+      return out.slice(0, 15);
+    },
+    thumb: (path) => IMG + "w185" + path
+  };
+})();
+
+const artFor = (f, size) => Images.get(f.id) || Posters.url(f, size) || Art.url(f);
