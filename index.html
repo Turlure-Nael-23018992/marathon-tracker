@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Marathon</title>
-  <meta name="description" content="Suivi de marathons de films : vus, notes et commentaires.">
-  <meta name="theme-color" content="#0e0f13">
+  <meta name="description" content="Suivi de marathons de films et séries : vus, épisodes, notes et commentaires.">
+  <meta name="theme-color" content="#1e1424">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,106 +13,42 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top">
-    <div class="top-row">
-      <h1>Marathon</h1>
-      <button class="icon-btn" id="menuBtn" aria-label="Menu">⋯</button>
-    </div>
-    <select id="sagaSelect" aria-label="Saga"></select>
-    <div class="progress-card">
-      <div class="progress-text">
-        <span id="progressCount">0 / 0</span>
-        <span id="progressAvg"></span>
-      </div>
-      <div class="bar"><div class="bar-fill" id="progressBar"></div></div>
-      <button class="next-btn" id="nextBtn"></button>
-    </div>
-    <div class="controls">
-      <div class="seg" id="orderSeg">
-        <button data-v="chrono">Chrono</button>
-        <button data-v="release">Sortie</button>
-      </div>
-      <div class="seg" id="filterSeg">
-        <button data-v="all">Tous</button>
-        <button data-v="todo">À voir</button>
-        <button data-v="seen">Vus</button>
-      </div>
-    </div>
+  <header class="bar">
+    <button class="saga-btn" id="sagaBtn" aria-label="Changer de saga">
+      <span class="marquee" id="sagaName">MCU</span><span class="caret">▼</span>
+    </button>
+    <button class="opts-btn" id="optsBtn" aria-label="Ordre et contenu affiché"></button>
   </header>
 
-  <main id="list" class="list"></main>
+  <main id="view" class="view" aria-live="polite"></main>
+
+  <nav class="tabs" aria-label="Vues">
+    <button data-tab="seance">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z"/><path d="M9 5v14" stroke-dasharray="2 2.2"/></svg>
+      Séance
+    </button>
+    <button data-tab="liste">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/></svg>
+      Liste
+    </button>
+    <button data-tab="mur">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="3" width="7" height="10" rx="1.5"/><rect x="13.5" y="3" width="7" height="10" rx="1.5"/><rect x="3.5" y="15" width="7" height="6" rx="1.5"/><rect x="13.5" y="15" width="7" height="6" rx="1.5"/></svg>
+      Affiches
+    </button>
+    <button data-tab="bilan">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>
+      Bilan
+    </button>
+  </nav>
 
   <div class="backdrop" id="backdrop" hidden></div>
-
-  <section class="sheet" id="filmSheet" hidden aria-modal="true" role="dialog">
-    <div class="grabber"></div>
-    <h2 id="fsTitle"></h2>
-    <p class="meta" id="fsMeta"></p>
-    <label class="toggle-row">
-      <span>Vu</span>
-      <input type="checkbox" id="fsSeen">
-    </label>
-    <label class="field">
-      <span>Date de visionnage</span>
-      <input type="date" id="fsDate">
-    </label>
-    <div class="field">
-      <span>Note <b id="fsRatingLabel"></b></span>
-      <div class="rating" id="fsRating"></div>
-    </div>
-    <label class="field">
-      <span>Commentaire</span>
-      <textarea id="fsComment" rows="5" placeholder="Ce que t'en as pensé, scènes post-génériques, théories…"></textarea>
-    </label>
-    <div class="sheet-actions">
-      <button class="danger" id="fsDelete" hidden>Supprimer ce film</button>
-      <button class="primary" id="fsClose">Fermer</button>
-    </div>
-  </section>
-
-  <section class="sheet" id="menuSheet" hidden aria-modal="true" role="dialog">
-    <div class="grabber"></div>
-    <h2>Options</h2>
-    <button class="menu-item" id="mAddFilm">＋ Ajouter un film</button>
-    <button class="menu-item" id="mAddSaga">＋ Créer une saga</button>
-    <button class="menu-item" id="mExport">⇩ Exporter mes données (JSON)</button>
-    <button class="menu-item" id="mImport">⇧ Importer une sauvegarde</button>
-    <button class="menu-item danger-text" id="mReset">↺ Remettre à zéro la saga affichée</button>
-    <input type="file" id="importFile" accept="application/json,.json" hidden>
-    <p class="hint">Tout est stocké sur ton téléphone, sans compte. Exporte de temps en temps pour garder une sauvegarde.</p>
-    <div class="sheet-actions"><button class="primary" data-close>Fermer</button></div>
-  </section>
-
-  <section class="sheet" id="addFilmSheet" hidden aria-modal="true" role="dialog">
-    <div class="grabber"></div>
-    <h2>Ajouter un film</h2>
-    <label class="field"><span>Titre</span><input id="afTitle" required></label>
-    <label class="field"><span>Saga</span><select id="afSaga"></select></label>
-    <div class="field-row">
-      <label class="field"><span>Année</span><input id="afYear" type="number" inputmode="numeric"></label>
-      <label class="field"><span>Position (chrono)</span><input id="afChrono" type="number" inputmode="decimal" placeholder="à la fin"></label>
-    </div>
-    <p class="hint">Position : 5 le place en 5ᵉ ; 5.5 le place entre le 5ᵉ et le 6ᵉ.</p>
-    <div class="sheet-actions">
-      <button data-close>Annuler</button>
-      <button class="primary" id="afSave">Ajouter</button>
-    </div>
-  </section>
-
-  <section class="sheet" id="addSagaSheet" hidden aria-modal="true" role="dialog">
-    <div class="grabber"></div>
-    <h2>Créer une saga</h2>
-    <label class="field"><span>Nom</span><input id="asName" placeholder="Star Wars, Harry Potter…"></label>
-    <div class="sheet-actions">
-      <button data-close>Annuler</button>
-      <button class="primary" id="asSave">Créer</button>
-    </div>
-  </section>
-
-  <div class="toast" id="toast" hidden></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" hidden></section>
+  <input type="file" id="importFile" accept="application/json,.json" hidden>
+  <div class="toast" id="toast" role="status" hidden></div>
 
   <script src="data.js"></script>
   <script src="app.js"></script>

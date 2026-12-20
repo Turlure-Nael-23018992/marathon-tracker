@@ -4,53 +4,40 @@
   const STORE_KEY = "marathon-tracker:v1";
   const ALL = "*";
   const $ = (id) => document.getElementById(id);
+  const view = $("view");
 
   // ---------- État ----------
-  const defaults = () => ({
-    version: 1,
-    entries: {},        // filmId -> { seen, date, rating, comment }
-    customFilms: [],    // films ajoutés à la main
-    customSagas: [],    // sagas créées à la main
-    prefs: { saga: "mcu", order: "chrono", filter: "all" }
-  });
+  const defaultPrefs = { saga: "mcu", order: "chrono", content: "all", showAlt: true, filter: "all", tab: "seance" };
+  const defaults = () => ({ version: 2, entries: {}, customFilms: [], customSagas: [], prefs: { ...defaultPrefs } });
 
   function load() {
     try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return defaults();
-      const data = JSON.parse(raw);
-      const d = defaults();
-      return { ...d, ...data, prefs: { ...d.prefs, ...(data.prefs || {}) } };
+      const data = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+      if (!data) return defaults();
+      return { ...defaults(), ...data, version: 2, prefs: { ...defaultPrefs, ...(data.prefs || {}) } };
     } catch (e) {
       return defaults();
     }
   }
-
   let state = load();
+  const save = () => {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+    catch (e) { toast("Enregistrement impossible : stockage plein"); }
+  };
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  function save() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch (e) {
-      toast("Impossible d'enregistrer : stockage plein ?");
-    }
-  }
-
-  // Demande au navigateur de ne pas effacer les données
-  if (navigator.storage && navigator.storage.persist) {
-    navigator.storage.persist().catch(() => {});
-  }
-
+  const P = () => state.prefs;
   const sagas = () => SAGAS.concat(state.customSagas);
-  const films = () => FILMS.concat(state.customFilms);
+  const allItems = () => FILMS.concat(state.customFilms);
   const sagaById = (id) => sagas().find((s) => s.id === id);
+  const byId = (id) => allItems().find((f) => f.id === id);
   const entry = (id) => state.entries[id] || {};
+  const isSerie = (f) => f.kind === "serie" && f.eps > 0;
 
   function setEntry(id, patch) {
-    const next = { ...entry(id), ...patch };
-    // on ne garde pas d'entrée vide
-    if (!next.seen && !next.date && !next.rating && !next.comment) delete state.entries[id];
-    else state.entries[id] = next;
+    const n = { ...entry(id), ...patch };
+    Object.keys(n).forEach((k) => (n[k] === undefined || n[k] === "" || n[k] === 0 || n[k] === false) && delete n[k]);
+    if (Object.keys(n).length) state.entries[id] = n; else delete state.entries[id];
     save();
   }
 
@@ -60,271 +47,621 @@
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
+  const fmtDate = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
   const slug = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
-  const fmtDate = (iso) => {
-    if (!iso) return "";
-    const [y, m, d] = iso.split("-");
-    return `${d}/${m}/${y}`;
+  const hm = (min) => {
+    min = Math.round(min);
+    const h = Math.floor(min / 60), m = min % 60;
+    return h ? `${h} h${m ? " " + String(m).padStart(2, "0") : ""}` : `${m} min`;
   };
+  const buzz = () => { try { navigator.vibrate && navigator.vibrate(12); } catch (e) {} };
+  const hueOf = (f) => (typeof f.hue === "number" ? f.hue : [...f.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7));
+
+  const progress = (f) => {
+    const e = entry(f.id);
+    if (e.seen) return 1;
+    return isSerie(f) ? Math.min((e.ep || 0) / f.eps, 1) : 0;
+  };
+  const watched = (f) => (f.runtime || 0) * progress(f);
+  const kindLabel = (f) =>
+    f.kind === "serie" ? `Série, saison ${f.season || 1}${f.eps ? `, ${f.eps} épisodes` : ""}` :
+    f.kind === "special" ? "Épisode spécial" : "Film";
+  const shortKind = (f) => (f.kind === "serie" ? `S${f.season || 1}` : f.kind === "special" ? "Spécial" : "");
 
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, undo) {
     const t = $("toast");
-    t.textContent = msg;
+    t.innerHTML = esc(msg) + (undo ? ` <button type="button" id="undoBtn">Annuler</button>` : "");
     t.hidden = false;
+    if (undo) $("undoBtn").onclick = () => { undo(); t.hidden = true; };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.hidden = true), 1800);
+    toastTimer = setTimeout(() => (t.hidden = true), undo ? 4000 : 1800);
   }
 
-  // ---------- Liste ----------
-  function visibleFilms() {
-    const { saga, order } = state.prefs;
+  // ---------- Sélection ----------
+  function visible(opts = {}) {
+    const { saga, order, content, showAlt } = P();
     const sagaOrder = sagas().map((s) => s.id);
-    return films()
-      .filter((f) => saga === ALL || f.saga === saga)
+    return allItems()
+      .filter((f) => (opts.saga || saga) === ALL || f.saga === (opts.saga || saga))
+      .filter((f) => content === "all" || (content === "film" ? f.kind === "film" : f.kind !== "film"))
+      .filter((f) => showAlt || !f.alt)
       .sort((a, b) =>
-        saga === ALL && a.saga !== b.saga
-          ? sagaOrder.indexOf(a.saga) - sagaOrder.indexOf(b.saga)
-          : (a[order] ?? 9999) - (b[order] ?? 9999)
-      );
+        a.saga !== b.saga ? sagaOrder.indexOf(a.saga) - sagaOrder.indexOf(b.saga) : (a[order] ?? 9999) - (b[order] ?? 9999));
+  }
+  const nextOf = (list) => list.find((f) => !entry(f.id).seen);
+  // numéro de chaque titre dans l'ordre affiché (repart de 1 à chaque saga)
+  function numbering(list) {
+    const map = {}, count = {};
+    list.forEach((f) => { count[f.saga] = (count[f.saga] || 0) + 1; map[f.id] = count[f.saga]; });
+    return map;
+  }
+
+  // ---------- Barre du haut ----------
+  function renderBar() {
+    const s = P().saga === ALL ? { short: "Tout" } : sagaById(P().saga) || SAGAS[0];
+    $("sagaName").textContent = s.short || s.name;
+    const content = { all: "tout", film: "films", serie: "séries" }[P().content];
+    $("optsBtn").innerHTML = `<b>${P().order === "chrono" ? "Chrono" : "Sortie"}</b>, ${content}`;
+    document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === P().tab));
+  }
+
+  // ---------- Vue Séance ----------
+  function ticketHTML(f, n) {
+    const e = entry(f.id);
+    const h = hueOf(f);
+    let actions, extra = "";
+    if (isSerie(f)) {
+      const ep = e.ep || 0;
+      extra = `<div class="ep-dots" aria-label="${ep} épisodes vus sur ${f.eps}">${Array.from({ length: f.eps }, (_, i) => `<i class="${i < ep ? "on" : ""}"></i>`).join("")}</div>`;
+      actions = `
+        <button class="btn btn-red" data-act="ep" data-id="${esc(f.id)}">Épisode ${ep + 1} vu</button>
+        <button class="btn btn-ghost-ink" data-act="seen" data-id="${esc(f.id)}">Toute la saison vue</button>`;
+    } else {
+      actions = `
+        <button class="btn btn-red" data-act="seen" data-id="${esc(f.id)}">${f.kind === "special" ? "J'ai vu ce spécial" : "J'ai vu ce film"}</button>
+        <button class="btn btn-ghost-ink" data-act="open" data-id="${esc(f.id)}">Ajouter une note</button>`;
+    }
+    const meta = [f.year, f.phase ? `Phase ${f.phase}` : null, f.runtime ? `≈ ${hm(f.runtime)}` : null].filter(Boolean).join(", ");
+    return `
+      <article class="ticket" style="--h:${h}">
+        <div class="stub"><small>N°</small><span class="marquee">${n}</span></div>
+        <div class="ticket-body">
+          <div class="ticket-kind">${esc(kindLabel(f))}${f.alt ? ", univers alternatif" : ""}</div>
+          <button class="ticket-title marquee" data-act="open" data-id="${esc(f.id)}">${esc(f.title)}</button>
+          <div class="ticket-meta">${esc(meta)}</div>
+          ${extra}
+          <div class="ticket-actions">${actions}</div>
+        </div>
+      </article>`;
+  }
+
+  function miniHTML(f, n, end, endClass = "") {
+    return `
+      <button class="mini" data-act="open" data-id="${esc(f.id)}">
+        <span class="swatch" style="--h:${hueOf(f)}"></span>
+        <span><span class="t">${esc(f.title)}${shortKind(f) && f.kind === "serie" ? `, ${shortKind(f)}` : ""}</span><br>
+        <span class="s">${n ? `N° ${n}, ` : ""}${esc(kindLabel(f).split(",")[0])}${f.runtime ? `, ${hm(f.runtime)}` : ""}</span></span>
+        <span class="end ${endClass}">${end || ""}</span>
+      </button>`;
+  }
+
+  function renderSeance() {
+    const list = visible();
+    const num = numbering(list);
+    const seenN = list.filter((f) => entry(f.id).seen).length;
+    const total = list.reduce((a, f) => a + (f.runtime || 0), 0);
+    const done = list.reduce((a, f) => a + watched(f), 0);
+    const next = nextOf(list);
+    let html = `
+      <div class="remaining"><span><strong>${seenN} sur ${list.length}</strong> vus</span>
+      <span>${next ? `encore <strong>${hm(total - done)}</strong>` : ""}</span></div>
+      <div class="track"><i style="width:${list.length ? (done / (total || 1)) * 100 : 0}%"></i></div>`;
+
+    if (!list.length) {
+      html += `<div class="empty">Aucun titre à afficher. Change de saga ou de contenu avec les boutons du haut.</div>`;
+    } else if (next) {
+      html += ticketHTML(next, num[next.id]);
+      const idx = list.indexOf(next);
+      const after = list.slice(idx + 1).filter((f) => !entry(f.id).seen).slice(0, 3);
+      if (after.length) {
+        html += `<h3 class="block-title">Ensuite</h3>` + after.map((f) => miniHTML(f, num[f.id], f.runtime ? "" : "")).join("");
+      }
+    } else {
+      html += `<article class="ticket done"><div class="ticket-body">
+        <div class="marquee" style="font-size:44px">Marathon terminé</div>
+        <p class="ticket-meta">${list.length} titres, ${hm(done)} devant l'écran.</p>
+        <div class="ticket-actions"><button class="btn btn-red" data-act="tab" data-tab="bilan">Voir mon bilan</button></div>
+      </div></article>`;
+    }
+
+    const last = list.filter((f) => entry(f.id).seen)
+      .sort((a, b) => (entry(b.id).date || "").localeCompare(entry(a.id).date || "") || list.indexOf(b) - list.indexOf(a))[0];
+    if (last) {
+      const r = entry(last.id).rating;
+      html += `<h3 class="block-title">Dernier vu</h3>` + miniHTML(last, num[last.id], r ? `${r}/10` : "Noter", r ? "gold" : "");
+    }
+    view.innerHTML = html;
+  }
+
+  // ---------- Vue Liste ----------
+  function ring(p) {
+    const c = 2 * Math.PI * 20;
+    return `<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" stroke-dasharray="${c * p} ${c}"/></svg>`;
+  }
+
+  function rowHTML(f, n, isNext) {
+    const e = entry(f.id);
+    const h = hueOf(f);
+    const bits = [];
+    if (f.kind !== "film") bits.push(`<span class="tag serie" style="--h:${h}">${esc(shortKind(f))}</span>`);
+    if (f.alt) bits.push(`<span class="tag alt">Univers alt.</span>`);
+    bits.push(`<span>${f.year || ""}</span>`);
+    if (isSerie(f) && !e.seen && e.ep) bits.push(`<span>${e.ep}/${f.eps} ép.</span>`);
+    else if (f.runtime) bits.push(`<span>${hm(f.runtime)}</span>`);
+    if (e.rating) bits.push(`<span class="score">${e.rating}/10</span>`);
+    if (e.comment) bits.push(`<span aria-label="commentaire">✎</span>`);
+    const p = progress(f);
+    const checkInner = e.seen ? "✓" : p > 0 ? `${ring(p)}<span class="part">${e.ep}</span>` : "";
+    return `
+      <div class="row-wrap${e.seen ? " is-seen" : ""}">
+        <div class="row${e.seen ? " seen" : ""}${isNext ? " is-next" : ""}" data-act="open" data-id="${esc(f.id)}" style="--h:${h}" tabindex="0" role="button">
+          <span class="num marquee">${n}</span>
+          <span class="main"><span class="t">${esc(f.title)}</span><span class="s">${bits.join("")}</span></span>
+          <button class="check" data-act="check" data-id="${esc(f.id)}" aria-label="${e.seen ? "Marquer comme pas vu" : "Marquer comme vu"}">${checkInner}</button>
+        </div>
+      </div>`;
+  }
+
+  function renderListe() {
+    const list = visible();
+    const num = numbering(list);
+    const next = nextOf(list);
+    const f = P().filter;
+    let html = `<div class="chips">
+      ${[["all", "Tous"], ["todo", "À voir"], ["seen", "Vus"]].map(([v, l]) => `<button class="chip-btn${f === v ? " on" : ""}" data-act="filter" data-v="${v}">${l}</button>`).join("")}
+    </div>`;
+    const groups = [];
+    list.forEach((it) => {
+      // ordre chrono : par saga narrative ; ordre de sortie : par phase
+      const label = P().order === "chrono" ? it.section || "" : it.phase ? `Phase ${it.phase}` : "";
+      const key = `${it.saga}|${label}`;
+      let g = groups[groups.length - 1];
+      if (!g || g.key !== key) groups.push((g = { key, saga: it.saga, label, items: [] }));
+      g.items.push(it);
+    });
+    let shown = 0;
+    groups.forEach((g) => {
+      const rows = g.items.filter((it) => f === "all" || (f === "seen") === !!entry(it.id).seen);
+      if (!rows.length) return;
+      shown += rows.length;
+      const seen = g.items.filter((it) => entry(it.id).seen).length;
+      const sagaName = sagaById(g.saga)?.short || sagaById(g.saga)?.name || "";
+      const label = g.label || sagaName;
+      html += `<div class="phase-head"><span class="marquee">${esc(P().saga === ALL && g.label ? `${sagaName}, ${label}` : label)}</span><span>${seen}/${g.items.length}</span></div>
+        <div class="rows">${rows.map((it) => rowHTML(it, num[it.id], next && next.id === it.id)).join("")}</div>`;
+    });
+    if (!shown) html += `<div class="empty">${f === "seen" ? "Rien de vu pour l'instant. Coche ton premier titre dans « Tous »." : "Tout est vu ici."}</div>`;
+    else html += `<p class="swipe-hint">Glisse une ligne vers la droite pour la cocher.</p>`;
+    view.innerHTML = html;
+  }
+
+  // ---------- Vue Affiches ----------
+  function renderMur() {
+    const list = visible();
+    const num = numbering(list);
+    if (!list.length) { view.innerHTML = `<div class="empty">Aucun titre à afficher.</div>`; return; }
+    view.innerHTML = `<div class="wall">${list.map((f) => {
+      const e = entry(f.id);
+      const p = progress(f);
+      const cls = e.seen ? " lit" : p > 0 ? " partial" : "";
+      return `
+        <button class="poster${cls}" data-act="open" data-id="${esc(f.id)}" style="--h:${hueOf(f)}" aria-label="${esc(f.title)}${e.seen ? ", vu" : ""}">
+          <span class="pn">${num[f.id]}</span>
+          ${f.kind !== "film" ? `<span class="pk">${esc(shortKind(f))}</span>` : ""}
+          ${e.seen ? `<span class="stamp marquee">VU${e.rating ? `<small>${e.rating}/10</small>` : ""}</span>` : ""}
+          <span class="pt marquee">${esc(f.title)}</span>
+          <span class="py">${f.year || ""}${f.runtime ? `, ${hm(f.runtime)}` : ""}</span>
+          ${isSerie(f) && !e.seen && p > 0 ? `<span class="ep-bar"><i style="width:${p * 100}%"></i></span>` : ""}
+        </button>`;
+    }).join("")}</div>`;
+  }
+
+  // ---------- Vue Bilan ----------
+  function renderBilan() {
+    const list = visible();
+    const seen = list.filter((f) => entry(f.id).seen);
+    const done = list.reduce((a, f) => a + watched(f), 0);
+    const total = list.reduce((a, f) => a + (f.runtime || 0), 0);
+    const ratings = list.map((f) => entry(f.id).rating).filter(Boolean);
+    const avg = ratings.length ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1).replace(".", ",") : "–";
+    const eps = list.filter(isSerie).reduce((a, f) => a + (entry(f.id).seen ? f.eps : entry(f.id).ep || 0), 0);
+
+    let html = `
+      <div class="big-stat"><div class="marquee">${hm(done)}</div>
+      <p>devant l'écran, sur ${hm(total)} au total (${total ? Math.round((done / total) * 100) : 0} %)</p></div>
+      <div class="stat-row">
+        <div class="stat"><b>${seen.length}</b><span>titres vus sur ${list.length}</span></div>
+        <div class="stat"><b>${avg}</b><span>note moyenne</span></div>
+        <div class="stat"><b>${eps}</b><span>épisodes vus</span></div>
+      </div>`;
+
+    // par phase
+    const phases = [...new Set(list.map((f) => f.phase).filter(Boolean))].sort((a, b) => a - b);
+    if (phases.length) {
+      html += `<h3 class="block-title">Par phase</h3><div class="phase-bars">${phases.map((ph) => {
+        const items = list.filter((f) => f.phase === ph);
+        const p = items.reduce((a, f) => a + progress(f), 0) / items.length;
+        return `<div class="pb-line"><span class="marquee">Phase ${ph}</span><div class="track"><i style="width:${p * 100}%"></i></div><span class="n">${items.filter((f) => entry(f.id).seen).length}/${items.length}</span></div>`;
+      }).join("")}</div>`;
+    }
+
+    // notes
+    const counts = Array.from({ length: 10 }, (_, i) => ratings.filter((r) => r === i + 1).length);
+    const max = Math.max(1, ...counts);
+    html += `<h3 class="block-title">Tes notes</h3>`;
+    html += ratings.length
+      ? `<div class="histo">${counts.map((c, i) => `<div><i class="${c ? "" : "zero"}" style="height:${(c / max) * 100}%" title="${c} titre(s) à ${i + 1}/10"></i><span>${i + 1}</span></div>`).join("")}</div>`
+      : `<p class="note">Note un titre depuis sa fiche pour voir la répartition ici.</p>`;
+
+    // podium
+    const top = list.filter((f) => entry(f.id).rating).sort((a, b) => entry(b.id).rating - entry(a.id).rating || list.indexOf(a) - list.indexOf(b)).slice(0, 5);
+    if (top.length) {
+      html += `<h3 class="block-title">Ton top ${top.length}</h3><div class="podium">${top.map((f, i) => `
+        <button class="mini" data-act="open" data-id="${esc(f.id)}">
+          <span class="rank marquee">${i + 1}</span><span class="swatch" style="--h:${hueOf(f)}"></span>
+          <span><span class="t">${esc(f.title)}</span><br><span class="s">${esc(kindLabel(f).split(",").slice(0, 2).join(","))}</span></span>
+          <span class="end gold">${entry(f.id).rating}/10</span>
+        </button>`).join("")}</div>`;
+    }
+
+    html += `<h3 class="block-title">Données</h3>
+      <div class="settings">
+        <button data-act="add">Ajouter un film ou une série</button>
+        <button data-act="newSaga">Créer une saga</button>
+        <button data-act="export">Exporter une sauvegarde</button>
+        <button data-act="import">Importer une sauvegarde</button>
+        <button class="danger" data-act="reset">Effacer la progression affichée</button>
+      </div>
+      <p class="note">Durées approximatives. Tes données restent sur ce téléphone, exporte une sauvegarde de temps en temps.</p>`;
+    view.innerHTML = html;
   }
 
   function render() {
-    const { saga, filter, order } = state.prefs;
-    const sel = $("sagaSelect");
-    sel.innerHTML =
-      sagas().map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("") +
-      `<option value="${ALL}">Toutes les sagas</option>`;
-    if (saga !== ALL && !sagaById(saga)) state.prefs.saga = "mcu";
-    sel.value = state.prefs.saga;
-
-    document.querySelectorAll("#orderSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === order));
-    document.querySelectorAll("#filterSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === filter));
-
-    const list = visibleFilms();
-    const seenCount = list.filter((f) => entry(f.id).seen).length;
-    const rated = list.map((f) => entry(f.id).rating).filter(Boolean);
-    $("progressCount").textContent = `${seenCount} / ${list.length} vus`;
-    $("progressAvg").textContent = rated.length ? `moyenne ${(rated.reduce((a, b) => a + b, 0) / rated.length).toFixed(1)}/10` : "";
-    $("progressBar").style.width = list.length ? `${(seenCount / list.length) * 100}%` : "0";
-
-    const next = list.find((f) => !entry(f.id).seen);
-    const nextBtn = $("nextBtn");
-    if (next) {
-      nextBtn.innerHTML = `Prochain : <b>${esc(next.title)}</b>`;
-      nextBtn.dataset.id = next.id;
-      nextBtn.disabled = false;
-    } else {
-      nextBtn.innerHTML = list.length ? "🏆 Marathon terminé !" : "Aucun film";
-      nextBtn.dataset.id = "";
-      nextBtn.disabled = true;
-    }
-
-    const html = [];
-    let lastSaga = null;
-    let n = 0;
-    for (const f of list) {
-      if (f.saga !== lastSaga) {
-        n = 0;
-        lastSaga = f.saga;
-        if (saga === ALL) html.push(`<div class="group-title">${esc(sagaById(f.saga)?.name || f.saga)}</div>`);
-      }
-      n++;
-      const e = entry(f.id);
-      if (filter === "seen" && !e.seen) continue;
-      if (filter === "todo" && e.seen) continue;
-      const bits = [];
-      if (f.year) bits.push(`<span>${esc(f.year)}</span>`);
-      if (f.phase) bits.push(`<span class="chip">Phase ${esc(f.phase)}</span>`);
-      if (e.rating) bits.push(`<span class="chip note">${e.rating}/10</span>`);
-      if (e.comment) bits.push(`<span class="chip has-comment">note</span>`);
-      if (e.seen && e.date) bits.push(`<span>vu le ${fmtDate(e.date)}</span>`);
-      html.push(`
-        <div class="film${e.seen ? " seen" : ""}${next && next.id === f.id ? " is-next" : ""}" data-id="${esc(f.id)}" role="button" tabindex="0">
-          <div class="num">${n}</div>
-          <div class="info">
-            <div class="title">${esc(f.title)}</div>
-            <div class="sub">${bits.join("")}</div>
-          </div>
-          <button class="check" data-check aria-label="${e.seen ? "Marquer non vu" : "Marquer vu"}">✓</button>
-        </div>`);
-    }
-    $("list").innerHTML = html.length ? html.join("") : `<div class="empty">Rien à afficher ici.</div>`;
+    renderBar();
+    ({ seance: renderSeance, liste: renderListe, mur: renderMur, bilan: renderBilan }[P().tab] || renderSeance)();
   }
 
-  function toggleSeen(id) {
+  // ---------- Actions ----------
+  function snapshot(id) {
+    const prev = state.entries[id] ? { ...state.entries[id] } : null;
+    return () => { if (prev) state.entries[id] = prev; else delete state.entries[id]; save(); render(); };
+  }
+  function setSeen(id, seen) {
+    const f = byId(id);
     const e = entry(id);
-    const seen = !e.seen;
-    setEntry(id, { seen, date: seen ? e.date || today() : e.date });
-    if (seen) toast("Vu ✓");
+    const patch = { seen, date: seen ? e.date || today() : e.date };
+    if (isSerie(f)) patch.ep = seen ? f.eps : e.ep === f.eps ? 0 : e.ep;
+    setEntry(id, patch);
+  }
+  function toggleSeen(id) {
+    const undo = snapshot(id);
+    const seen = !entry(id).seen;
+    setSeen(id, seen);
+    buzz();
     render();
+    toast(seen ? `${byId(id).title} : vu` : "Marqué comme pas vu", undo);
+  }
+  function addEpisode(id, delta) {
+    const f = byId(id);
+    const e = entry(id);
+    const ep = Math.max(0, Math.min(f.eps, (e.seen ? f.eps : e.ep || 0) + delta));
+    const seen = ep === f.eps;
+    setEntry(id, { ep, seen, date: seen ? e.date || today() : e.date });
+    buzz();
+    return { ep, seen };
   }
 
-  // ---------- Feuilles (bottom sheets) ----------
-  let openSheetEl = null;
-  function openSheet(el) {
-    closeSheet();
-    openSheetEl = el;
+  // ---------- Feuilles ----------
+  const sheet = $("sheet");
+  let sheetCtx = null;
+  function openSheet(html, ctx = {}) {
+    sheetCtx = ctx;
+    sheet.innerHTML = `<div class="sheet-head"><div class="grabber"></div></div>${html}`;
+    sheet.style.translate = "";
+    sheet.hidden = false;
     $("backdrop").hidden = false;
-    el.hidden = false;
+    sheet.scrollTop = 0;
+    document.body.style.overflow = "hidden";
   }
   function closeSheet() {
-    if (openSheetEl) openSheetEl.hidden = true;
-    openSheetEl = null;
+    if (sheetCtx && sheetCtx.onClose) sheetCtx.onClose();
+    sheet.hidden = true;
     $("backdrop").hidden = true;
+    document.body.style.overflow = "";
+    sheetCtx = null;
+    render();
   }
 
-  // Détail d'un film
-  let currentId = null;
-  function openFilm(id) {
-    const f = films().find((x) => x.id === id);
+  function filmSheet(id, opts = {}) {
+    const f = byId(id);
     if (!f) return;
-    currentId = id;
     const e = entry(id);
-    $("fsTitle").textContent = f.title;
-    const meta = [sagaById(f.saga)?.short || sagaById(f.saga)?.name, f.year, f.phase ? `Phase ${f.phase}` : null].filter(Boolean);
-    $("fsMeta").textContent = meta.join(" · ");
-    $("fsSeen").checked = !!e.seen;
-    $("fsDate").value = e.date || "";
-    $("fsComment").value = e.comment || "";
-    $("fsDelete").hidden = !state.customFilms.some((c) => c.id === id);
-    renderRating(e.rating);
-    openSheet($("filmSheet"));
+    const meta = [kindLabel(f), f.year, f.phase ? `phase ${f.phase}` : null, f.runtime ? `≈ ${hm(f.runtime)}` : null].filter(Boolean).join(", ");
+    const custom = state.customFilms.some((c) => c.id === id);
+    openSheet(`
+      <div class="film-hero" style="--h:${hueOf(f)}"><div class="marquee">${esc(f.title)}</div><p>${esc(meta)}${f.alt ? ". Univers alternatif, hors trame principale." : ""}</p></div>
+      ${isSerie(f) ? `<div class="field"><span>Épisodes vus</span>
+        <div class="stepper"><button data-act="epm" aria-label="Un épisode de moins">−</button>
+        <output class="marquee" id="epOut">${e.seen ? f.eps : e.ep || 0}<small> / ${f.eps}</small></output>
+        <button data-act="epp" aria-label="Un épisode de plus">+</button></div></div>` : ""}
+      <label class="toggle-row">${f.kind === "serie" ? "Saison vue" : "Vu"}<input type="checkbox" class="switch" id="fsSeen" ${e.seen ? "checked" : ""}></label>
+      <label class="field"><span>Date de visionnage</span><input type="date" id="fsDate" value="${esc(e.date || "")}"></label>
+      <div class="field"><span>Note <b id="fsRateLbl" class="score">${e.rating ? `${e.rating}/10` : ""}</b></span>
+        <div class="punches" id="fsRate">${punches(e.rating)}</div></div>
+      <label class="field"><span>Commentaire</span><textarea id="fsComment" placeholder="Ton avis, les scènes post-génériques, les théories…">${esc(e.comment || "")}</textarea></label>
+      <div class="sheet-actions">
+        ${custom ? `<button class="btn btn-line" data-act="delete">Supprimer</button>` : ""}
+        <button class="btn btn-red" data-act="close">Fermer</button>
+      </div>`, { id, onClose: flushComment });
+    if (opts.rate) toast("Vu ! Donne-lui une note.");
   }
+  const punches = (r) => Array.from({ length: 10 }, (_, i) =>
+    `<button data-act="rate" data-r="${i + 1}" class="${r === i + 1 ? "on" : r > i ? "in" : ""}" aria-label="${i + 1} sur 10">${i + 1}</button>`).join("");
 
-  function renderRating(r) {
-    $("fsRating").innerHTML = Array.from({ length: 10 }, (_, i) =>
-      `<button data-r="${i + 1}" class="${r === i + 1 ? "on" : ""}">${i + 1}</button>`).join("");
-    $("fsRatingLabel").textContent = r ? `${r}/10` : "";
-  }
-
-  $("fsSeen").addEventListener("change", (ev) => {
-    const seen = ev.target.checked;
-    const date = seen ? $("fsDate").value || today() : $("fsDate").value;
-    $("fsDate").value = date;
-    setEntry(currentId, { seen, date });
-    render();
-  });
-  $("fsDate").addEventListener("change", (ev) => {
-    setEntry(currentId, { date: ev.target.value });
-    render();
-  });
-  $("fsRating").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button[data-r]");
-    if (!b) return;
-    const r = Number(b.dataset.r);
-    const nextR = entry(currentId).rating === r ? 0 : r; // re-taper = effacer
-    setEntry(currentId, { rating: nextR || undefined });
-    renderRating(nextR);
-    render();
-  });
   let commentTimer;
-  $("fsComment").addEventListener("input", (ev) => {
-    clearTimeout(commentTimer);
-    const id = currentId;
-    const value = ev.target.value;
-    commentTimer = setTimeout(() => { setEntry(id, { comment: value }); render(); }, 300);
-  });
   function flushComment() {
     clearTimeout(commentTimer);
-    if (currentId && !$("filmSheet").hidden) setEntry(currentId, { comment: $("fsComment").value });
+    const ta = $("fsComment");
+    if (ta && sheetCtx && sheetCtx.id) setEntry(sheetCtx.id, { comment: ta.value.trim() ? ta.value : undefined });
   }
-  $("fsClose").addEventListener("click", () => { flushComment(); closeSheet(); render(); });
-  $("fsDelete").addEventListener("click", () => {
-    const f = films().find((x) => x.id === currentId);
-    if (!f || !confirm(`Supprimer « ${f.title} » ?`)) return;
-    state.customFilms = state.customFilms.filter((c) => c.id !== currentId);
-    delete state.entries[currentId];
-    save();
-    closeSheet();
-    render();
+
+  function sagaSheet() {
+    const item = (id, name) => {
+      const list = visible({ saga: id });
+      const p = list.length ? list.reduce((a, f) => a + progress(f), 0) / list.length : 0;
+      return `<button class="saga-item${P().saga === id ? " on" : ""}" data-act="pickSaga" data-v="${esc(id)}">
+        <span class="marquee">${esc(name)}</span><br><small>${list.filter((f) => entry(f.id).seen).length} vus sur ${list.length}</small>
+        <div class="track"><i style="width:${p * 100}%"></i></div></button>`;
+    };
+    openSheet(`<h2>Sagas</h2>
+      ${sagas().map((s) => item(s.id, s.name)).join("")}
+      ${sagas().length > 1 ? item(ALL, "Toutes les sagas") : ""}
+      <div class="sheet-actions"><button class="btn btn-ghost" data-act="newSaga">Créer une saga</button></div>`);
+  }
+
+  function optsSheet() {
+    const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-act="pref" data-k="${key}" data-v="${v}" class="${P()[key] === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
+    openSheet(`<h2>Affichage</h2>
+      <div class="field"><span>Ordre</span>${seg("order", [["chrono", "Chronologique"], ["release", "Sortie"]])}</div>
+      <div class="field"><span>Contenu</span>${seg("content", [["all", "Tout"], ["film", "Films"], ["serie", "Séries"]])}</div>
+      <label class="toggle-row"><span>Univers alternatifs<small>What If…?, X-Men '97, Marvel Zombies…</small></span>
+        <input type="checkbox" class="switch" id="optAlt" ${P().showAlt ? "checked" : ""}></label>
+      <div class="sheet-actions"><button class="btn btn-red" data-act="close">OK</button></div>`);
+  }
+
+  function addSheet() {
+    const cur = P().saga === ALL ? "mcu" : P().saga;
+    openSheet(`<h2>Ajouter un titre</h2>
+      <label class="field"><span>Titre</span><input id="afTitle" autocomplete="off"></label>
+      <div class="field"><span>Type</span><div class="seg" id="afKind">
+        <button data-act="afKind" data-v="film" class="on">Film</button><button data-act="afKind" data-v="serie">Série</button><button data-act="afKind" data-v="special">Spécial</button></div></div>
+      <label class="field"><span>Saga</span><select id="afSaga">${sagas().map((s) => `<option value="${esc(s.id)}" ${s.id === cur ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
+      <div class="row2">
+        <label class="field"><span>Année</span><input id="afYear" type="number" inputmode="numeric" placeholder="2024"></label>
+        <label class="field"><span>Durée (min)</span><input id="afRuntime" type="number" inputmode="numeric" placeholder="120"></label>
+      </div>
+      <div class="row2" id="afSerie" hidden>
+        <label class="field"><span>Saison</span><input id="afSeason" type="number" inputmode="numeric" value="1"></label>
+        <label class="field"><span>Épisodes</span><input id="afEps" type="number" inputmode="numeric" placeholder="8"></label>
+      </div>
+      <label class="field"><span>Position chronologique</span><input id="afPos" type="number" inputmode="decimal" placeholder="Vide = à la fin"></label>
+      <p class="note">5 le place en 5ᵉ position, 5.5 entre le 5ᵉ et le 6ᵉ.</p>
+      <div class="sheet-actions"><button class="btn btn-ghost" data-act="close">Annuler</button><button class="btn btn-red" data-act="addSave">Ajouter</button></div>`, { kind: "film" });
+  }
+
+  function newSagaSheet() {
+    openSheet(`<h2>Créer une saga</h2>
+      <label class="field"><span>Nom</span><input id="asName" placeholder="Star Wars, Harry Potter…" autocomplete="off"></label>
+      <label class="field"><span>Nom court, pour l'en-tête</span><input id="asShort" placeholder="Star Wars" autocomplete="off"></label>
+      <div class="sheet-actions"><button class="btn btn-ghost" data-act="close">Annuler</button><button class="btn btn-red" data-act="sagaSave">Créer</button></div>`);
+  }
+
+  // ---------- Événements ----------
+  document.querySelector(".tabs").addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-tab]");
+    if (!b) return;
+    P().tab = b.dataset.tab; save(); render(); window.scrollTo(0, 0);
+  });
+  $("sagaBtn").addEventListener("click", sagaSheet);
+  $("optsBtn").addEventListener("click", optsSheet);
+  $("backdrop").addEventListener("click", closeSheet);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !sheet.hidden) closeSheet();
+    if ((ev.key === "Enter" || ev.key === " ") && ev.target.classList && ev.target.classList.contains("row")) { ev.preventDefault(); filmSheet(ev.target.dataset.id); }
+  });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushComment(); });
+
+  let suppressClick = false;
+  view.addEventListener("click", (ev) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const el = ev.target.closest("[data-act]");
+    if (!el) return;
+    const { act, id } = el.dataset;
+    if (act === "open") filmSheet(id);
+    else if (act === "check") { ev.stopPropagation(); toggleSeen(id); }
+    else if (act === "seen") {
+      setSeen(id, true); buzz(); render();
+      filmSheet(id, { rate: true });
+    } else if (act === "ep") {
+      const r = addEpisode(id, 1); render();
+      if (r.seen) filmSheet(id, { rate: true }); else toast(`Épisode ${r.ep} vu`);
+    } else if (act === "filter") { P().filter = el.dataset.v; save(); render(); }
+    else if (act === "tab") { P().tab = el.dataset.tab; save(); render(); window.scrollTo(0, 0); }
+    else if (act === "add") addSheet();
+    else if (act === "newSaga") newSagaSheet();
+    else if (act === "export") exportData();
+    else if (act === "import") $("importFile").click();
+    else if (act === "reset") resetData();
   });
 
-  // Menu
-  $("menuBtn").addEventListener("click", () => openSheet($("menuSheet")));
-  $("backdrop").addEventListener("click", () => { flushComment(); closeSheet(); render(); });
-  document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeSheet));
-
-  // Ajouter un film
-  $("mAddFilm").addEventListener("click", () => {
-    $("afSaga").innerHTML = sagas().map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
-    $("afSaga").value = state.prefs.saga === ALL ? "mcu" : state.prefs.saga;
-    $("afTitle").value = "";
-    $("afYear").value = "";
-    $("afChrono").value = "";
-    openSheet($("addFilmSheet"));
-    setTimeout(() => $("afTitle").focus(), 50);
+  sheet.addEventListener("click", (ev) => {
+    const el = ev.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const id = sheetCtx && sheetCtx.id;
+    if (act === "close") closeSheet();
+    else if (act === "rate") {
+      const r = Number(el.dataset.r);
+      const nr = entry(id).rating === r ? undefined : r;
+      setEntry(id, { rating: nr });
+      $("fsRate").innerHTML = punches(nr);
+      $("fsRateLbl").textContent = nr ? `${nr}/10` : "";
+      buzz();
+    } else if (act === "epp" || act === "epm") {
+      const f = byId(id);
+      const r = addEpisode(id, act === "epp" ? 1 : -1);
+      $("epOut").innerHTML = `${r.ep}<small> / ${f.eps}</small>`;
+      $("fsSeen").checked = r.seen;
+      $("fsDate").value = entry(id).date || "";
+    } else if (act === "delete") {
+      const f = byId(id);
+      if (!confirm(`Supprimer « ${f.title} » ?`)) return;
+      state.customFilms = state.customFilms.filter((c) => c.id !== id);
+      delete state.entries[id];
+      save(); sheetCtx.onClose = null; closeSheet();
+    } else if (act === "pickSaga") { P().saga = el.dataset.v; save(); closeSheet(); window.scrollTo(0, 0); }
+    else if (act === "pref") {
+      P()[el.dataset.k] = el.dataset.v; save();
+      el.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === el));
+      renderBar();
+    } else if (act === "newSaga") newSagaSheet();
+    else if (act === "afKind") {
+      sheetCtx.kind = el.dataset.v;
+      el.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === el));
+      $("afSerie").hidden = el.dataset.v !== "serie";
+    } else if (act === "addSave") saveCustom();
+    else if (act === "sagaSave") saveSaga();
   });
-  $("afSave").addEventListener("click", () => {
+
+  sheet.addEventListener("change", (ev) => {
+    const id = sheetCtx && sheetCtx.id;
+    if (ev.target.id === "fsSeen") {
+      setSeen(id, ev.target.checked); buzz();
+      $("fsDate").value = entry(id).date || "";
+      const f = byId(id);
+      if (isSerie(f)) $("epOut").innerHTML = `${entry(id).ep || 0}<small> / ${f.eps}</small>`;
+    } else if (ev.target.id === "fsDate") setEntry(id, { date: ev.target.value || undefined });
+    else if (ev.target.id === "optAlt") { P().showAlt = ev.target.checked; save(); }
+  });
+  sheet.addEventListener("input", (ev) => {
+    if (ev.target.id !== "fsComment") return;
+    clearTimeout(commentTimer);
+    commentTimer = setTimeout(flushComment, 400);
+  });
+
+  // Fermer une feuille en la tirant vers le bas
+  (() => {
+    let startY = null, dy = 0;
+    sheet.addEventListener("pointerdown", (ev) => {
+      if (!ev.target.closest(".sheet-head")) return;
+      startY = ev.clientY; dy = 0;
+      sheet.setPointerCapture(ev.pointerId);
+    });
+    sheet.addEventListener("pointermove", (ev) => {
+      if (startY === null) return;
+      dy = Math.max(0, ev.clientY - startY);
+      sheet.style.translate = `0 ${dy}px`;
+    });
+    const end = () => {
+      if (startY === null) return;
+      startY = null;
+      if (dy > 90) closeSheet();
+      else sheet.style.translate = "";
+    };
+    sheet.addEventListener("pointerup", end);
+    sheet.addEventListener("pointercancel", end);
+  })();
+
+  // Glisser une ligne vers la droite pour la cocher
+  (() => {
+    let s = null;
+    view.addEventListener("pointerdown", (ev) => {
+      const row = ev.target.closest(".row");
+      if (!row || ev.target.closest(".check") || ev.pointerType === "mouse" && ev.button !== 0) return;
+      s = { x: ev.clientX, y: ev.clientY, row, locked: false, dx: 0 };
+    });
+    view.addEventListener("pointermove", (ev) => {
+      if (!s) return;
+      const dx = ev.clientX - s.x, dy = ev.clientY - s.y;
+      if (!s.locked) {
+        if (Math.abs(dy) > 10) { s = null; return; }
+        if (dx > 10 && dx > Math.abs(dy)) { s.locked = true; s.row.classList.add("dragging"); }
+        else return;
+      }
+      s.dx = Math.max(0, Math.min(dx, 140));
+      s.row.style.transform = `translateX(${s.dx}px)`;
+    });
+    const end = () => {
+      if (!s) return;
+      const { row, locked, dx } = s;
+      s = null;
+      if (!locked) return;
+      row.classList.remove("dragging");
+      row.style.transform = "";
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false), 350);
+      if (dx > 80) toggleSeen(row.dataset.id);
+    };
+    view.addEventListener("pointerup", end);
+    view.addEventListener("pointercancel", end);
+  })();
+
+  // ---------- Ajouts ----------
+  function saveCustom() {
     const title = $("afTitle").value.trim();
-    if (!title) return toast("Il faut un titre");
+    if (!title) { toast("Donne un titre"); $("afTitle").focus(); return; }
+    const kind = sheetCtx.kind;
     const saga = $("afSaga").value;
-    const year = Number($("afYear").value) || undefined;
-    const sagaFilms = films().filter((f) => f.saga === saga);
-    const maxOf = (k) => sagaFilms.reduce((m, f) => Math.max(m, f[k] ?? 0), 0);
-    // position chrono : "5" = 5e place, "5.5" = entre le 5e et le 6e
-    const raw = $("afChrono").value.trim().replace(",", ".");
+    const year = Number($("afYear").value) || new Date().getFullYear();
+    const runtime = Number($("afRuntime").value) || undefined;
+    const season = kind === "serie" ? Number($("afSeason").value) || 1 : undefined;
+    const eps = kind === "serie" ? Number($("afEps").value) || undefined : undefined;
+    const same = allItems().filter((f) => f.saga === saga);
+    const maxOf = (k) => same.reduce((m, f) => Math.max(m, f[k] || 0), 0);
+    const raw = $("afPos").value.trim().replace(",", ".");
     let chrono = maxOf("chrono") + 1;
-    if (raw !== "" && !isNaN(Number(raw))) {
-      const p = Number(raw);
-      chrono = Number.isInteger(p) ? p - 0.5 : p;
-    }
-    // ordre de sortie : placé d'après l'année
-    let release = maxOf("release") + 1;
-    if (year) {
-      const before = sagaFilms.filter((f) => f.year && f.year <= year);
-      release = (before.length ? Math.max(...before.map((f) => f.release ?? 0)) : 0) + 0.5;
-    }
-    let id = `custom-${slug(title)}`;
-    while (films().some((f) => f.id === id)) id += "-2";
-    state.customFilms.push({ id, saga, title, year, release, chrono, custom: true });
-    save();
-    closeSheet();
-    render();
-    toast("Film ajouté");
-  });
-
-  // Créer une saga
-  $("mAddSaga").addEventListener("click", () => {
-    $("asName").value = "";
-    openSheet($("addSagaSheet"));
-    setTimeout(() => $("asName").focus(), 50);
-  });
-  $("asSave").addEventListener("click", () => {
+    if (raw && !isNaN(Number(raw))) { const p = Number(raw); chrono = Number.isInteger(p) ? p - 0.5 : p; }
+    const before = same.filter((f) => (f.year || 0) <= year);
+    const release = (before.length ? Math.max(...before.map((f) => f.release || 0)) : 0) + 0.5;
+    let id = `custom-${slug(title)}${season ? "-s" + season : ""}`;
+    while (byId(id)) id += "-2";
+    state.customFilms.push({ id, saga, kind, title, year, runtime, season, eps, chrono, release, custom: true });
+    save(); closeSheet(); toast("Titre ajouté");
+  }
+  function saveSaga() {
     const name = $("asName").value.trim();
-    if (!name) return toast("Il faut un nom");
+    if (!name) { toast("Donne un nom"); $("asName").focus(); return; }
     let id = `saga-${slug(name)}`;
     while (sagaById(id)) id += "-2";
-    state.customSagas.push({ id, name, short: name });
-    state.prefs.saga = id;
-    save();
-    closeSheet();
-    render();
-    toast("Saga créée, ajoute ses films via ⋯");
-  });
+    state.customSagas.push({ id, name, short: $("asShort").value.trim() || name });
+    P().saga = id; save(); closeSheet();
+    toast("Saga créée, ajoute ses titres dans Bilan");
+  }
 
-  // Export / import
-  $("mExport").addEventListener("click", async () => {
+  // ---------- Sauvegarde ----------
+  async function exportData() {
     const json = JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2);
     const name = `marathon-sauvegarde-${today()}.json`;
     const file = new File([json], name, { type: "application/json" });
     try {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: "Sauvegarde Marathon" });
-        return;
-      }
-    } catch (e) {
-      if (e && e.name === "AbortError") return;
-    }
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: "Sauvegarde Marathon" }); return; }
+    } catch (e) { if (e && e.name === "AbortError") return; }
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(file);
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
-  $("mImport").addEventListener("click", () => $("importFile").click());
+  }
   $("importFile").addEventListener("change", async (ev) => {
     const f = ev.target.files[0];
     ev.target.value = "";
@@ -332,79 +669,26 @@
     try {
       const data = JSON.parse(await f.text());
       if (!data || typeof data.entries !== "object") throw new Error("format");
-      if (!confirm("Remplacer tes données actuelles par cette sauvegarde ?")) return;
-      const d = defaults();
+      if (!confirm("Remplacer ta progression actuelle par cette sauvegarde ?")) return;
       state = {
-        ...d,
-        entries: data.entries || {},
+        ...defaults(),
+        entries: data.entries,
         customFilms: Array.isArray(data.customFilms) ? data.customFilms : [],
         customSagas: Array.isArray(data.customSagas) ? data.customSagas : [],
-        prefs: { ...d.prefs, ...(data.prefs || {}) }
+        prefs: { ...defaultPrefs, ...(data.prefs || {}) }
       };
-      save();
-      closeSheet();
-      render();
-      toast("Sauvegarde importée");
-    } catch (e) {
-      toast("Fichier invalide");
-    }
+      save(); render(); toast("Sauvegarde importée");
+    } catch (e) { toast("Ce fichier n'est pas une sauvegarde Marathon"); }
   });
-  $("mReset").addEventListener("click", () => {
-    const list = visibleFilms();
-    const label = state.prefs.saga === ALL ? "toutes les sagas" : sagaById(state.prefs.saga)?.name;
-    if (!confirm(`Effacer vus, notes et commentaires de ${label} ?`)) return;
+  function resetData() {
+    const list = visible();
+    if (!confirm(`Effacer vus, épisodes, notes et commentaires des ${list.length} titres affichés ?`)) return;
     list.forEach((f) => delete state.entries[f.id]);
-    save();
-    closeSheet();
-    render();
-  });
-
-  // ---------- Contrôles principaux ----------
-  $("sagaSelect").addEventListener("change", (ev) => { state.prefs.saga = ev.target.value; save(); render(); window.scrollTo(0, 0); });
-  $("orderSeg").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button[data-v]");
-    if (!b) return;
-    state.prefs.order = b.dataset.v;
-    save();
-    render();
-  });
-  $("filterSeg").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button[data-v]");
-    if (!b) return;
-    state.prefs.filter = b.dataset.v;
-    save();
-    render();
-  });
-  $("list").addEventListener("click", (ev) => {
-    const card = ev.target.closest(".film");
-    if (!card) return;
-    if (ev.target.closest("[data-check]")) toggleSeen(card.dataset.id);
-    else openFilm(card.dataset.id);
-  });
-  $("list").addEventListener("keydown", (ev) => {
-    const card = ev.target.closest(".film");
-    if (card && (ev.key === "Enter" || ev.key === " ") && ev.target === card) {
-      ev.preventDefault();
-      openFilm(card.dataset.id);
-    }
-  });
-  $("nextBtn").addEventListener("click", () => {
-    const id = $("nextBtn").dataset.id;
-    if (!id) return;
-    if (state.prefs.filter === "seen") { state.prefs.filter = "all"; save(); render(); }
-    const card = document.querySelector(`.film[data-id="${CSS.escape(id)}"]`);
-    if (card) {
-      const top = card.getBoundingClientRect().top + window.scrollY - document.querySelector(".top").offsetHeight - 8;
-      window.scrollTo({ top, behavior: "smooth" });
-    }
-  });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && openSheetEl) { flushComment(); closeSheet(); render(); } });
-  // sauvegarde du commentaire si l'app passe en arrière-plan
-  document.addEventListener("visibilitychange", () => { if (document.hidden) flushComment(); });
+    save(); render(); toast("Progression effacée");
+  }
 
   render();
 
-  // ---------- Hors ligne ----------
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }

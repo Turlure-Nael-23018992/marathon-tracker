@@ -1,10 +1,9 @@
 // Service worker : l'app marche hors ligne.
-// Stratégie "stale-while-revalidate" : on sert le cache tout de suite et on met à jour en fond,
-// donc après un push, la nouvelle version s'affiche à la réouverture suivante.
-const CACHE = "marathon-v1";
+// Après un push, la nouvelle version arrive dès la prochaine ouverture avec du réseau.
+const CACHE = "marathon-v2";
 const SHELL = [
   "./", "index.html", "style.css", "app.js", "data.js", "manifest.webmanifest",
-  "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
+  "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "fonts/archivo.woff2"
 ];
 
 self.addEventListener("install", (e) => {
@@ -22,13 +21,13 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
+  // Réseau d'abord (mises à jour immédiates), cache si hors ligne.
   e.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => { if (res.ok) cache.put(req, res.clone()); return res; })
-        .catch(() => cached);
-      return cached || network;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+        return res;
+      })
+      .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match("index.html")))
   );
 });
