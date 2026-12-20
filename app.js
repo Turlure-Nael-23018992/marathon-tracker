@@ -71,7 +71,7 @@
   let toastTimer;
   function toast(msg, undo) {
     const t = $("toast");
-    t.innerHTML = esc(msg) + (undo ? ` <button type="button" id="undoBtn">Annuler</button>` : "");
+    t.innerHTML = `<span>${esc(msg)}</span>` + (undo ? `<button type="button" id="undoBtn">Annuler</button>` : "");
     t.hidden = false;
     if (undo) $("undoBtn").onclick = () => { undo(); t.hidden = true; };
     clearTimeout(toastTimer);
@@ -97,54 +97,71 @@
     return map;
   }
 
-  // ---------- Barre du haut ----------
+  // ---------- Barre du haut + ambiance ----------
+  const TABS = ["seance", "liste", "mur", "bilan"];
+  const tick = `<svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+  const img = (f, cls = "art") => `<img class="${cls}" src="${artFor(f)}" alt="" loading="lazy" decoding="async">`;
+
   function renderBar() {
     const s = P().saga === ALL ? { short: "Tout" } : sagaById(P().saga) || SAGAS[0];
     $("sagaName").textContent = s.short || s.name;
     const content = { all: "tout", film: "films", serie: "séries" }[P().content];
     $("optsBtn").innerHTML = `<b>${P().order === "chrono" ? "Chrono" : "Sortie"}</b>, ${content}`;
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === P().tab));
+    document.querySelector(".tabs").style.setProperty("--i", Math.max(0, TABS.indexOf(P().tab)));
+    const list = visible();
+    const focus = nextOf(list) || list[list.length - 1];
+    const amb = $("ambientImg");
+    const src = focus ? artFor(focus) : "";
+    if (amb.dataset.src !== src) { amb.dataset.src = src; if (src) amb.src = src; amb.hidden = !src; }
   }
 
   // ---------- Vue Séance ----------
-  function ticketHTML(f, n) {
+  function heroHTML(f, n) {
     const e = entry(f.id);
-    const h = hueOf(f);
     let actions, extra = "";
     if (isSerie(f)) {
       const ep = e.ep || 0;
       extra = `<div class="ep-dots" aria-label="${ep} épisodes vus sur ${f.eps}">${Array.from({ length: f.eps }, (_, i) => `<i class="${i < ep ? "on" : ""}"></i>`).join("")}</div>`;
-      actions = `
-        <button class="btn btn-red" data-act="ep" data-id="${esc(f.id)}">Épisode ${ep + 1} vu</button>
-        <button class="btn btn-ghost-ink" data-act="seen" data-id="${esc(f.id)}">Toute la saison vue</button>`;
+      actions = `<button class="btn btn-light" data-act="ep" data-id="${esc(f.id)}">Épisode ${ep + 1} vu</button>
+        <button class="btn btn-glass glass" data-act="seen" data-id="${esc(f.id)}">Saison vue</button>`;
     } else {
-      actions = `
-        <button class="btn btn-red" data-act="seen" data-id="${esc(f.id)}">${f.kind === "special" ? "J'ai vu ce spécial" : "J'ai vu ce film"}</button>
-        <button class="btn btn-ghost-ink" data-act="open" data-id="${esc(f.id)}">Ajouter une note</button>`;
+      actions = `<button class="btn btn-light" data-act="seen" data-id="${esc(f.id)}">${f.kind === "special" ? "J'ai vu ce spécial" : "J'ai vu ce film"}</button>
+        <button class="btn btn-glass btn-round glass" data-act="open" data-id="${esc(f.id)}" aria-label="Ouvrir la fiche">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg></button>`;
     }
-    const meta = [f.year, f.phase ? `Phase ${f.phase}` : null, f.runtime ? `≈ ${hm(f.runtime)}` : null].filter(Boolean).join(", ");
+    const meta = [f.year, f.phase ? `Phase ${f.phase}` : null, f.runtime ? `${hm(f.runtime)}` : null].filter(Boolean).join(", ");
     return `
-      <article class="ticket" style="--h:${h}">
-        <div class="stub"><small>N°</small><span class="marquee">${n}</span></div>
-        <div class="ticket-body">
-          <div class="ticket-kind">${esc(kindLabel(f))}${f.alt ? ", univers alternatif" : ""}</div>
-          <button class="ticket-title marquee" data-act="open" data-id="${esc(f.id)}">${esc(f.title)}</button>
-          <div class="ticket-meta">${esc(meta)}</div>
+      <article class="hero">
+        ${img(f)}
+        <div class="hero-top">
+          <span class="pill glass">N° ${n}</span>
+          <span class="pill glass">${esc(kindLabel(f))}</span>
+          ${f.alt ? `<span class="pill glass">Univers alternatif</span>` : ""}
+        </div>
+        <div class="hero-panel glass">
+          <button class="hero-title marquee" data-act="open" data-id="${esc(f.id)}">${esc(f.title)}</button>
+          <div class="hero-meta">${esc(meta)}</div>
           ${extra}
-          <div class="ticket-actions">${actions}</div>
+          <div class="perfo"></div>
+          <div class="hero-actions">${actions}</div>
         </div>
       </article>`;
   }
 
-  function miniHTML(f, n, end, endClass = "") {
-    return `
-      <button class="mini" data-act="open" data-id="${esc(f.id)}">
-        <span class="swatch" style="--h:${hueOf(f)}"></span>
-        <span><span class="t">${esc(f.title)}${shortKind(f) && f.kind === "serie" ? `, ${shortKind(f)}` : ""}</span><br>
-        <span class="s">${n ? `N° ${n}, ` : ""}${esc(kindLabel(f).split(",")[0])}${f.runtime ? `, ${hm(f.runtime)}` : ""}</span></span>
-        <span class="end ${endClass}">${end || ""}</span>
-      </button>`;
-  }
+  const cardHTML = (f, n) => `
+    <button class="card" data-act="open" data-id="${esc(f.id)}">
+      <span class="thumb">${img(f)}<span class="num-badge glass">${n}</span></span>
+      <span class="t">${esc(f.title)}</span>
+      <span class="s">${esc(f.kind === "film" ? "Film" : shortKind(f) === "Spécial" ? "Spécial" : `Saison ${f.season}`)}${f.runtime ? `, ${hm(f.runtime)}` : ""}</span>
+    </button>`;
+
+  const lastHTML = (f, end, lead = "") => `
+    <button class="last glass" data-act="open" data-id="${esc(f.id)}">
+      ${lead}${img(f, "")}
+      <span><span class="t">${esc(f.title)}</span><br><span class="s">${esc(kindLabel(f).split(",").slice(0, 2).join(","))}${entry(f.id).date ? `, vu le ${fmtDate(entry(f.id).date)}` : ""}</span></span>
+      <span class="end">${end || ""}</span>
+    </button>`;
 
   function renderSeance() {
     const list = visible();
@@ -154,24 +171,23 @@
     const done = list.reduce((a, f) => a + watched(f), 0);
     const next = nextOf(list);
     let html = `
-      <div class="remaining"><span><strong>${seenN} sur ${list.length}</strong> vus</span>
+      <div class="progress-line"><span><strong>${seenN} sur ${list.length}</strong> vus</span>
       <span>${next ? `encore <strong>${hm(total - done)}</strong>` : ""}</span></div>
-      <div class="track"><i style="width:${list.length ? (done / (total || 1)) * 100 : 0}%"></i></div>`;
+      <div class="track"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div>`;
 
     if (!list.length) {
       html += `<div class="empty">Aucun titre à afficher. Change de saga ou de contenu avec les boutons du haut.</div>`;
     } else if (next) {
-      html += ticketHTML(next, num[next.id]);
-      const idx = list.indexOf(next);
-      const after = list.slice(idx + 1).filter((f) => !entry(f.id).seen).slice(0, 3);
-      if (after.length) {
-        html += `<h3 class="block-title">Ensuite</h3>` + after.map((f) => miniHTML(f, num[f.id], f.runtime ? "" : "")).join("");
-      }
+      html += heroHTML(next, num[next.id]);
+      const after = list.slice(list.indexOf(next) + 1).filter((f) => !entry(f.id).seen).slice(0, 10);
+      if (after.length) html += `<div class="section-title"><h3>Ensuite</h3><span>${list.length - seenN - 1} restants</span></div><div class="carousel">${after.map((f) => cardHTML(f, num[f.id])).join("")}</div>`;
     } else {
-      html += `<article class="ticket done"><div class="ticket-body">
-        <div class="marquee" style="font-size:44px">Marathon terminé</div>
-        <p class="ticket-meta">${list.length} titres, ${hm(done)} devant l'écran.</p>
-        <div class="ticket-actions"><button class="btn btn-red" data-act="tab" data-tab="bilan">Voir mon bilan</button></div>
+      const lastF = list[list.length - 1];
+      html += `<article class="hero">${img(lastF)}<div class="hero-panel glass">
+        <div class="hero-title marquee">Marathon terminé</div>
+        <div class="hero-meta">${list.length} titres, ${hm(done)} devant l'écran.</div>
+        <div class="perfo"></div>
+        <div class="hero-actions" style="grid-template-columns:1fr"><button class="btn btn-light" data-act="tab" data-tab="bilan">Voir mon bilan</button></div>
       </div></article>`;
     }
 
@@ -179,7 +195,7 @@
       .sort((a, b) => (entry(b.id).date || "").localeCompare(entry(a.id).date || "") || list.indexOf(b) - list.indexOf(a))[0];
     if (last) {
       const r = entry(last.id).rating;
-      html += `<h3 class="block-title">Dernier vu</h3>` + miniHTML(last, num[last.id], r ? `${r}/10` : "Noter", r ? "gold" : "");
+      html += `<div class="section-title"><h3>Dernier vu</h3></div>` + lastHTML(last, r ? `${r}/10` : "Noter");
     }
     view.innerHTML = html;
   }
@@ -187,14 +203,13 @@
   // ---------- Vue Liste ----------
   function ring(p) {
     const c = 2 * Math.PI * 20;
-    return `<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" stroke-dasharray="${c * p} ${c}"/></svg>`;
+    return `<svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" stroke-dasharray="${c * p} ${c}"/></svg>`;
   }
 
   function rowHTML(f, n, isNext) {
     const e = entry(f.id);
-    const h = hueOf(f);
     const bits = [];
-    if (f.kind !== "film") bits.push(`<span class="tag serie" style="--h:${h}">${esc(shortKind(f))}</span>`);
+    if (f.kind !== "film") bits.push(`<span class="tag">${esc(f.kind === "serie" ? `Saison ${f.season}` : "Spécial")}</span>`);
     if (f.alt) bits.push(`<span class="tag alt">Univers alt.</span>`);
     bits.push(`<span>${f.year || ""}</span>`);
     if (isSerie(f) && !e.seen && e.ep) bits.push(`<span>${e.ep}/${f.eps} ép.</span>`);
@@ -202,11 +217,11 @@
     if (e.rating) bits.push(`<span class="score">${e.rating}/10</span>`);
     if (e.comment) bits.push(`<span aria-label="commentaire">✎</span>`);
     const p = progress(f);
-    const checkInner = e.seen ? "✓" : p > 0 ? `${ring(p)}<span class="part">${e.ep}</span>` : "";
+    const checkInner = e.seen ? tick : p > 0 ? `${ring(p)}<span class="part">${e.ep}</span>` : "";
     return `
       <div class="row-wrap${e.seen ? " is-seen" : ""}">
-        <div class="row${e.seen ? " seen" : ""}${isNext ? " is-next" : ""}" data-act="open" data-id="${esc(f.id)}" style="--h:${h}" tabindex="0" role="button">
-          <span class="num marquee">${n}</span>
+        <div class="row${e.seen ? " seen" : ""}${isNext ? " is-next" : ""}" data-act="open" data-id="${esc(f.id)}" tabindex="0" role="button">
+          <span class="thumb">${img(f, "")}<b class="marquee">${n}</b></span>
           <span class="main"><span class="t">${esc(f.title)}</span><span class="s">${bits.join("")}</span></span>
           <button class="check" data-act="check" data-id="${esc(f.id)}" aria-label="${e.seen ? "Marquer comme pas vu" : "Marquer comme vu"}">${checkInner}</button>
         </div>
@@ -219,11 +234,10 @@
     const next = nextOf(list);
     const f = P().filter;
     let html = `<div class="chips">
-      ${[["all", "Tous"], ["todo", "À voir"], ["seen", "Vus"]].map(([v, l]) => `<button class="chip-btn${f === v ? " on" : ""}" data-act="filter" data-v="${v}">${l}</button>`).join("")}
+      ${[["all", "Tous"], ["todo", "À voir"], ["seen", "Vus"]].map(([v, l]) => `<button class="chip-btn glass${f === v ? " on" : ""}" data-act="filter" data-v="${v}">${l}</button>`).join("")}
     </div>`;
     const groups = [];
     list.forEach((it) => {
-      // ordre chrono : par saga narrative ; ordre de sortie : par phase
       const label = P().order === "chrono" ? it.section || "" : it.phase ? `Phase ${it.phase}` : "";
       const key = `${it.saga}|${label}`;
       let g = groups[groups.length - 1];
@@ -238,11 +252,11 @@
       const seen = g.items.filter((it) => entry(it.id).seen).length;
       const sagaName = sagaById(g.saga)?.short || sagaById(g.saga)?.name || "";
       const label = g.label || sagaName;
-      html += `<div class="phase-head"><span class="marquee">${esc(P().saga === ALL && g.label ? `${sagaName}, ${label}` : label)}</span><span>${seen}/${g.items.length}</span></div>
+      html += `<div class="group-head"><span class="marquee">${esc(P().saga === ALL && g.label ? `${sagaName}, ${label}` : label)}</span><span>${seen}/${g.items.length}</span></div>
         <div class="rows">${rows.map((it) => rowHTML(it, num[it.id], next && next.id === it.id)).join("")}</div>`;
     });
     if (!shown) html += `<div class="empty">${f === "seen" ? "Rien de vu pour l'instant. Coche ton premier titre dans « Tous »." : "Tout est vu ici."}</div>`;
-    else html += `<p class="swipe-hint">Glisse une ligne vers la droite pour la cocher.</p>`;
+    else html += `<p class="hint">Glisse une ligne vers la droite pour la cocher.</p>`;
     view.innerHTML = html;
   }
 
@@ -256,13 +270,15 @@
       const p = progress(f);
       const cls = e.seen ? " lit" : p > 0 ? " partial" : "";
       return `
-        <button class="poster${cls}" data-act="open" data-id="${esc(f.id)}" style="--h:${hueOf(f)}" aria-label="${esc(f.title)}${e.seen ? ", vu" : ""}">
-          <span class="pn">${num[f.id]}</span>
-          ${f.kind !== "film" ? `<span class="pk">${esc(shortKind(f))}</span>` : ""}
-          ${e.seen ? `<span class="stamp marquee">VU${e.rating ? `<small>${e.rating}/10</small>` : ""}</span>` : ""}
-          <span class="pt marquee">${esc(f.title)}</span>
-          <span class="py">${f.year || ""}${f.runtime ? `, ${hm(f.runtime)}` : ""}</span>
-          ${isSerie(f) && !e.seen && p > 0 ? `<span class="ep-bar"><i style="width:${p * 100}%"></i></span>` : ""}
+        <button class="poster${cls}" data-act="open" data-id="${esc(f.id)}" aria-label="${esc(f.title)}${e.seen ? ", vu" : ""}">
+          <span class="frame">
+            ${img(f, "")}
+            ${f.kind !== "film" ? `<span class="pk pill glass">${esc(f.kind === "serie" ? `Saison ${f.season}` : "Spécial")}</span>` : ""}
+            ${e.seen ? `<span class="stamp marquee">VU${e.rating ? `<small>${e.rating}/10</small>` : ""}</span>` : ""}
+            <span class="pt marquee">${esc(f.title)}</span>
+            ${isSerie(f) && !e.seen && p > 0 ? `<span class="ep-bar"><i style="width:${p * 100}%"></i></span>` : ""}
+          </span>
+          <span class="cap"><span>N° ${num[f.id]}</span><span>${f.year || ""}</span></span>
         </button>`;
     }).join("")}</div>`;
   }
@@ -281,49 +297,42 @@
       <div class="big-stat"><div class="marquee">${hm(done)}</div>
       <p>devant l'écran, sur ${hm(total)} au total (${total ? Math.round((done / total) * 100) : 0} %)</p></div>
       <div class="stat-row">
-        <div class="stat"><b>${seen.length}</b><span>titres vus sur ${list.length}</span></div>
-        <div class="stat"><b>${avg}</b><span>note moyenne</span></div>
-        <div class="stat"><b>${eps}</b><span>épisodes vus</span></div>
+        <div class="stat glass"><b>${seen.length}</b><span>titres vus sur ${list.length}</span></div>
+        <div class="stat glass"><b>${avg}</b><span>note moyenne</span></div>
+        <div class="stat glass"><b>${eps}</b><span>épisodes vus</span></div>
       </div>`;
 
-    // par phase
     const phases = [...new Set(list.map((f) => f.phase).filter(Boolean))].sort((a, b) => a - b);
     if (phases.length) {
-      html += `<h3 class="block-title">Par phase</h3><div class="phase-bars">${phases.map((ph) => {
+      html += `<div class="section-title"><h3>Par phase</h3></div><div class="panel glass"><div class="phase-bars">${phases.map((ph) => {
         const items = list.filter((f) => f.phase === ph);
         const p = items.reduce((a, f) => a + progress(f), 0) / items.length;
         return `<div class="pb-line"><span class="marquee">Phase ${ph}</span><div class="track"><i style="width:${p * 100}%"></i></div><span class="n">${items.filter((f) => entry(f.id).seen).length}/${items.length}</span></div>`;
-      }).join("")}</div>`;
+      }).join("")}</div></div>`;
     }
 
-    // notes
     const counts = Array.from({ length: 10 }, (_, i) => ratings.filter((r) => r === i + 1).length);
     const max = Math.max(1, ...counts);
-    html += `<h3 class="block-title">Tes notes</h3>`;
+    html += `<div class="section-title"><h3>Tes notes</h3><span>${ratings.length} notés</span></div>`;
     html += ratings.length
-      ? `<div class="histo">${counts.map((c, i) => `<div><i class="${c ? "" : "zero"}" style="height:${(c / max) * 100}%" title="${c} titre(s) à ${i + 1}/10"></i><span>${i + 1}</span></div>`).join("")}</div>`
+      ? `<div class="panel glass"><div class="histo">${counts.map((c, i) => `<div><i class="${c ? "" : "zero"}" style="height:${(c / max) * 100}%" title="${c} titre(s) à ${i + 1}/10"></i><span>${i + 1}</span></div>`).join("")}</div></div>`
       : `<p class="note">Note un titre depuis sa fiche pour voir la répartition ici.</p>`;
 
-    // podium
     const top = list.filter((f) => entry(f.id).rating).sort((a, b) => entry(b.id).rating - entry(a.id).rating || list.indexOf(a) - list.indexOf(b)).slice(0, 5);
     if (top.length) {
-      html += `<h3 class="block-title">Ton top ${top.length}</h3><div class="podium">${top.map((f, i) => `
-        <button class="mini" data-act="open" data-id="${esc(f.id)}">
-          <span class="rank marquee">${i + 1}</span><span class="swatch" style="--h:${hueOf(f)}"></span>
-          <span><span class="t">${esc(f.title)}</span><br><span class="s">${esc(kindLabel(f).split(",").slice(0, 2).join(","))}</span></span>
-          <span class="end gold">${entry(f.id).rating}/10</span>
-        </button>`).join("")}</div>`;
+      html += `<div class="section-title"><h3>Ton top ${top.length}</h3></div><div class="podium">${top.map((f, i) =>
+        lastHTML(f, `${entry(f.id).rating}/10`, `<span class="rank marquee">${i + 1}</span>`)).join("")}</div>`;
     }
 
-    html += `<h3 class="block-title">Données</h3>
-      <div class="settings">
+    html += `<div class="section-title"><h3>Données</h3></div>
+      <div class="settings glass">
         <button data-act="add">Ajouter un film ou une série</button>
         <button data-act="newSaga">Créer une saga</button>
         <button data-act="export">Exporter une sauvegarde</button>
         <button data-act="import">Importer une sauvegarde</button>
         <button class="danger" data-act="reset">Effacer la progression affichée</button>
       </div>
-      <p class="note">Durées approximatives. Tes données restent sur ce téléphone, exporte une sauvegarde de temps en temps.</p>`;
+      <p class="note">Les illustrations sont générées pour chaque titre. Tu peux mettre ta propre image depuis la fiche d'un titre. Durées approximatives. Tout reste sur ce téléphone.</p>`;
     view.innerHTML = html;
   }
 
@@ -390,19 +399,25 @@
     const meta = [kindLabel(f), f.year, f.phase ? `phase ${f.phase}` : null, f.runtime ? `≈ ${hm(f.runtime)}` : null].filter(Boolean).join(", ");
     const custom = state.customFilms.some((c) => c.id === id);
     openSheet(`
-      <div class="film-hero" style="--h:${hueOf(f)}"><div class="marquee">${esc(f.title)}</div><p>${esc(meta)}${f.alt ? ". Univers alternatif, hors trame principale." : ""}</p></div>
+      <div class="film-hero">${img(f, "")}
+        <button class="pill glass img-btn" data-act="pickImg">${Images.has(id) ? "Changer la photo" : "Mettre ma photo"}</button>
+        <div class="txt"><div class="marquee">${esc(f.title)}</div><p>${esc(meta)}${f.alt ? ". Univers alternatif." : ""}</p></div>
+      </div>
       ${isSerie(f) ? `<div class="field"><span>Épisodes vus</span>
         <div class="stepper"><button data-act="epm" aria-label="Un épisode de moins">−</button>
         <output class="marquee" id="epOut">${e.seen ? f.eps : e.ep || 0}<small> / ${f.eps}</small></output>
         <button data-act="epp" aria-label="Un épisode de plus">+</button></div></div>` : ""}
-      <label class="toggle-row">${f.kind === "serie" ? "Saison vue" : "Vu"}<input type="checkbox" class="switch" id="fsSeen" ${e.seen ? "checked" : ""}></label>
-      <label class="field"><span>Date de visionnage</span><input type="date" id="fsDate" value="${esc(e.date || "")}"></label>
+      <div class="group">
+        <label class="toggle-row">${f.kind === "serie" ? "Saison vue" : "Vu"}<input type="checkbox" class="switch" id="fsSeen" ${e.seen ? "checked" : ""}></label>
+        <label class="field-inline">Date<input type="date" id="fsDate" value="${esc(e.date || "")}"></label>
+      </div>
       <div class="field"><span>Note <b id="fsRateLbl" class="score">${e.rating ? `${e.rating}/10` : ""}</b></span>
         <div class="punches" id="fsRate">${punches(e.rating)}</div></div>
       <label class="field"><span>Commentaire</span><textarea id="fsComment" placeholder="Ton avis, les scènes post-génériques, les théories…">${esc(e.comment || "")}</textarea></label>
       <div class="sheet-actions">
+        ${Images.has(id) ? `<button class="btn btn-glass glass" data-act="rmImg">Retirer la photo</button>` : ""}
         ${custom ? `<button class="btn btn-line" data-act="delete">Supprimer</button>` : ""}
-        <button class="btn btn-red" data-act="close">Fermer</button>
+        <button class="btn btn-light" data-act="close">OK</button>
       </div>`, { id, onClose: flushComment });
     if (opts.rate) toast("Vu ! Donne-lui une note.");
   }
@@ -420,14 +435,15 @@
     const item = (id, name) => {
       const list = visible({ saga: id });
       const p = list.length ? list.reduce((a, f) => a + progress(f), 0) / list.length : 0;
+      const cover = nextOf(list) || list[0];
       return `<button class="saga-item${P().saga === id ? " on" : ""}" data-act="pickSaga" data-v="${esc(id)}">
-        <span class="marquee">${esc(name)}</span><br><small>${list.filter((f) => entry(f.id).seen).length} vus sur ${list.length}</small>
-        <div class="track"><i style="width:${p * 100}%"></i></div></button>`;
+        ${cover ? img(cover, "") : ""}<span class="info"><span class="marquee">${esc(name)}</span><br><small>${list.filter((f) => entry(f.id).seen).length} vus sur ${list.length}</small>
+        <div class="track"><i style="width:${p * 100}%"></i></div></span></button>`;
     };
     openSheet(`<h2>Sagas</h2>
       ${sagas().map((s) => item(s.id, s.name)).join("")}
       ${sagas().length > 1 ? item(ALL, "Toutes les sagas") : ""}
-      <div class="sheet-actions"><button class="btn btn-ghost" data-act="newSaga">Créer une saga</button></div>`);
+      <div class="sheet-actions"><button class="btn btn-glass glass" data-act="newSaga">Créer une saga</button></div>`);
   }
 
   function optsSheet() {
@@ -435,9 +451,9 @@
     openSheet(`<h2>Affichage</h2>
       <div class="field"><span>Ordre</span>${seg("order", [["chrono", "Chronologique"], ["release", "Sortie"]])}</div>
       <div class="field"><span>Contenu</span>${seg("content", [["all", "Tout"], ["film", "Films"], ["serie", "Séries"]])}</div>
-      <label class="toggle-row"><span>Univers alternatifs<small>What If…?, X-Men '97, Marvel Zombies…</small></span>
-        <input type="checkbox" class="switch" id="optAlt" ${P().showAlt ? "checked" : ""}></label>
-      <div class="sheet-actions"><button class="btn btn-red" data-act="close">OK</button></div>`);
+      <div class="group"><label class="toggle-row"><span>Univers alternatifs<small>What If…?, X-Men '97, Marvel Zombies…</small></span>
+        <input type="checkbox" class="switch" id="optAlt" ${P().showAlt ? "checked" : ""}></label></div>
+      <div class="sheet-actions"><button class="btn btn-light" data-act="close">OK</button></div>`);
   }
 
   function addSheet() {
@@ -457,14 +473,14 @@
       </div>
       <label class="field"><span>Position chronologique</span><input id="afPos" type="number" inputmode="decimal" placeholder="Vide = à la fin"></label>
       <p class="note">5 le place en 5ᵉ position, 5.5 entre le 5ᵉ et le 6ᵉ.</p>
-      <div class="sheet-actions"><button class="btn btn-ghost" data-act="close">Annuler</button><button class="btn btn-red" data-act="addSave">Ajouter</button></div>`, { kind: "film" });
+      <div class="sheet-actions"><button class="btn btn-glass glass" data-act="close">Annuler</button><button class="btn btn-light" data-act="addSave">Ajouter</button></div>`, { kind: "film" });
   }
 
   function newSagaSheet() {
     openSheet(`<h2>Créer une saga</h2>
       <label class="field"><span>Nom</span><input id="asName" placeholder="Star Wars, Harry Potter…" autocomplete="off"></label>
       <label class="field"><span>Nom court, pour l'en-tête</span><input id="asShort" placeholder="Star Wars" autocomplete="off"></label>
-      <div class="sheet-actions"><button class="btn btn-ghost" data-act="close">Annuler</button><button class="btn btn-red" data-act="sagaSave">Créer</button></div>`);
+      <div class="sheet-actions"><button class="btn btn-glass glass" data-act="close">Annuler</button><button class="btn btn-light" data-act="sagaSave">Créer</button></div>`);
   }
 
   // ---------- Événements ----------
@@ -541,6 +557,8 @@
       el.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === el));
       $("afSerie").hidden = el.dataset.v !== "serie";
     } else if (act === "addSave") saveCustom();
+    else if (act === "pickImg") $("imageFile").click();
+    else if (act === "rmImg") { Images.remove(id).then(() => { toast("Photo retirée"); filmSheet(id); }); }
     else if (act === "sagaSave") saveSaga();
   });
 
@@ -596,7 +614,7 @@
       const dx = ev.clientX - s.x, dy = ev.clientY - s.y;
       if (!s.locked) {
         if (Math.abs(dy) > 10) { s = null; return; }
-        if (dx > 10 && dx > Math.abs(dy)) { s.locked = true; s.row.classList.add("dragging"); }
+        if (dx > 10 && dx > Math.abs(dy)) { s.locked = true; s.row.classList.add("dragging"); s.row.parentElement.classList.add("swiping"); }
         else return;
       }
       s.dx = Math.max(0, Math.min(dx, 140));
@@ -609,6 +627,7 @@
       if (!locked) return;
       row.classList.remove("dragging");
       row.style.transform = "";
+      setTimeout(() => row.parentElement && row.parentElement.classList.remove("swiping"), 250);
       suppressClick = true;
       setTimeout(() => (suppressClick = false), 350);
       if (dx > 80) toggleSeen(row.dataset.id);
@@ -651,7 +670,9 @@
 
   // ---------- Sauvegarde ----------
   async function exportData() {
-    const json = JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2);
+    let images = {};
+    try { images = await Images.exportAll(); } catch (e) {}
+    const json = JSON.stringify({ ...state, images, exportedAt: new Date().toISOString() });
     const name = `marathon-sauvegarde-${today()}.json`;
     const file = new File([json], name, { type: "application/json" });
     try {
@@ -677,6 +698,7 @@
         customSagas: Array.isArray(data.customSagas) ? data.customSagas : [],
         prefs: { ...defaultPrefs, ...(data.prefs || {}) }
       };
+      try { await Images.importAll(data.images); } catch (e) {}
       save(); render(); toast("Sauvegarde importée");
     } catch (e) { toast("Ce fichier n'est pas une sauvegarde Marathon"); }
   });
@@ -687,7 +709,17 @@
     save(); render(); toast("Progression effacée");
   }
 
+  $("imageFile").addEventListener("change", async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = "";
+    const id = sheetCtx && sheetCtx.id;
+    if (!file || !id) return;
+    try { flushComment(); await Images.set(id, file); toast("Photo ajoutée"); filmSheet(id); }
+    catch (e) { toast("Impossible de lire cette image"); }
+  });
+
   render();
+  Images.loadAll().then(render);
 
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));

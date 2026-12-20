@@ -25,6 +25,7 @@ Sur le téléphone : ouvrir le lien → *Partager › Sur l'écran d'accueil* (i
 | `app.js` | Logique, rendu et stockage (`localStorage`) |
 | `style.css` | Styles, mobile d'abord |
 | `sw.js` | Service worker : hors ligne, réseau d'abord pour recevoir les mises à jour |
+| `art.js` | Illustrations originales générées pour chaque titre + photos perso (IndexedDB) |
 | `fonts/` | Archivo (variable, OFL), servie en local pour le hors ligne |
 
 ## Lancer en local
